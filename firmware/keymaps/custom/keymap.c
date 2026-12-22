@@ -24,6 +24,7 @@
 #include "../../../common/tmag5273wheel.h"
 #include "pointing_device_accel.h"
 #include "pointing_device_gestures.h"
+#include "nvm_eeconfig.h"
 #ifdef DYNAMIC_KEYMAP_ENABLE
 #    include "dynamic_keymap.h"
 #endif
@@ -214,7 +215,19 @@ void pointing_device_gestures_trigger(uint8_t direction) {
         return;
     }
 
+    if (IS_MOUSEKEY_BUTTON(kc)) {
+        /* Zero raw sensor x/y in QMK's local_mouse_report before pointing_device_keycode_handler()
+         * calls pointing_device_send(), preventing a spurious cursor jump on compass clicks. */
+        report_mouse_t clean = pointing_device_get_report();
+        clean.x              = 0;
+        clean.y              = 0;
+        pointing_device_set_report(clean);
+    }
+
     action_exec(MAKE_KEYEVENT(1, direction, true));
+    if (kc == KC_CAPS_LOCK) {
+        wait_ms(TAP_HOLD_CAPS_DELAY);
+    }
     action_exec(MAKE_KEYEVENT(1, direction, false));
 
     /* Skip generic blink if the triggered keycode already drives its own LED feedback. */
@@ -379,8 +392,10 @@ void keyboard_pre_init_user(void) {
     /* Sanitize saved DPI index before pointing_device_init_kb() runs:
      * upstream ploopyco.c uses `>` instead of `>=`, which would read dpi_array[3]
      * out-of-bounds or trigger eeconfig_init_kb() (wiping Maccel & user_config)
-     * when upgrading from 5-tier DPI (indices 3 or 4) to 3-tier DPI. */
-    if (eeconfig_is_enabled()) {
+     * when upgrading from 5-tier DPI (indices 3 or 4) to 3-tier DPI.
+     * Use nvm_eeconfig_is_enabled() because eeconfig_is_enabled() also checks
+     * VIA's build-date magic (not yet updated by via_init() at pre-init time). */
+    if (nvm_eeconfig_is_enabled()) {
         keyboard_config.raw = eeconfig_read_kb();
         if (keyboard_config.dpi_config >= PLOOPY_DPI_OPTION_COUNT) {
             keyboard_config.dpi_config = PLOOPY_DPI_DEFAULT;
@@ -569,8 +584,9 @@ bool process_record_user(uint16_t keycode, keyrecord_t* record) {
             return true;
         case TG(LAYER_CONTROL):
             if (record->event.pressed && get_highest_layer(layer_state) >= LAYER_GESTURE) {
-                /* Exit Gesture / higher custom layers so Control Layer becomes active on top. */
-                layer_state_set(layer_state & ~((layer_state_t)0xF8));
+                /* Exit Gesture / higher custom layers and activate Control Layer directly. */
+                layer_state_set((layer_state & ~((layer_state_t)0xF8)) | ((layer_state_t)1 << LAYER_CONTROL));
+                return false;
             }
             return true;
         case PKC_DRAG_SCROLL:
@@ -750,6 +766,7 @@ report_mouse_t pointing_device_task_user(report_mouse_t mouse_report) {
                     gesture_accum_y = 0;
 
                     pointing_device_gestures_trigger(direction_idx);
+                    mouse_report.buttons = pointing_device_get_report().buttons;
                 }
             }
         }
