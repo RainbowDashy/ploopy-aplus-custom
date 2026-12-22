@@ -11,9 +11,13 @@ import sys
 
 def load_lenient_json(path: pathlib.Path) -> dict:
     text = path.read_text(encoding="utf-8")
-    # Upstream ploopyco/aplus/info.json contains trailing commas accepted by QMK's JSON5 loader.
-    cleaned = re.sub(r",(\s*[}\]])", r"\1", text)
-    return json.loads(cleaned)
+    try:
+        import hjson  # Installed by QMK's requirements.txt; parses JSON5/comments cleanly.
+
+        return hjson.loads(text)
+    except ImportError:
+        cleaned = re.sub(r",(\s*[}\]])", r"\1", text)
+        return json.loads(cleaned)
 
 
 def main() -> None:
@@ -30,6 +34,8 @@ def main() -> None:
     direct = kb_data["matrix_pins"]["direct"]
     if len(direct) == 1:
         direct.append([None] * len(direct[0]))
+    if len(direct) != 2 or len(direct[0]) != 8 or len(direct[1]) != 8 or not all(p is None for p in direct[1]):
+        raise RuntimeError(f"Unexpected patched direct matrix shape in {kb_json_path}: {direct!r}")
     kb_json_path.write_text(json.dumps(kb_data, indent=4) + "\n", encoding="utf-8")
 
     # 2. Add LAYOUT_compass (Row 0 physical buttons + Row 1 virtual 3x3 compass) to info.json
@@ -54,6 +60,7 @@ def main() -> None:
             {"matrix": [1, 1], "label": "Gesture SE", "x": 8.5, "y": 3.5},
         ]
     }
+    assert len(info_data["layouts"]["LAYOUT_compass"]["layout"]) == 16
     info_json_path.write_text(json.dumps(info_data, indent=4) + "\n", encoding="utf-8")
     print(f"Patched {kb_json_path} (rows={len(direct)}, cols={len(direct[0])}) and {info_json_path}")
 

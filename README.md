@@ -15,13 +15,13 @@
    * 拖拽滚动（Drag Scroll）激活时自动暂停加速，保证滚屏线性顺手。
    * 新增自定义键码 **`Toggle Mouse Accel`（`Accel`）**，可随时一键开关加速（LED 闪 1 下 = 开，闪 2 下 = 关）。
 2. **告别 `CUSTOM(64)`–`CUSTOM(71)` 乱码**
-   * 将自定义功能键迁移至 `QK_KB_2..QK_KB_16`，在 VIA 里直接显示清晰名称（`Gesture`、`DragScl`、`DPI`、`LED Bri`、`Mirror`、`Accel`、`StepScrU/D/L/R`、`Desk ←/→` 等）。
+   * 将自定义功能键迁移至 `QK_KB_2..QK_KB_16`，在 VIA 里直接显示清晰名称（`Gesture`、`DragScl`、`DPI`、`LED Bri`、`Mirror`、`Accel`、`Scr ↑/↓/←/→`、`Desk ←/→` 等）。
    * 首次从原厂或旧版固件刷入时自动迁移 EEPROM，无需手动清闪存；同时兼容旧键码。
 3. **专属 GitHub Pages 配置页**
    * 自动将 [`via/aplus.json`](via/aplus.json) 内置进开源 VIA 前端，打开即识别，**无需开启 Design 标签页或手动上传 JSON**。
 4. **自定义 DPI 档位、默认键位与 VIA 3×3 手势罗盘**
    * DPI 精简为 **`800 / 1600 / 2000`** 三档，默认 **`2000` DPI**；默认互换中键（`MS_BTN3`）与右键（`MS_BTN2`）位置。
-   * **所见即所得 3×3 方向罗盘**：在 VIA 鼠标图右侧直接显示 8 个手势方向（虚拟 Row 1），支持任意键盘键、组合快捷键、VIA 宏及自定义机械分段滚轮（`StepScrU/D/L/R`）：
+   * **所见即所得 3×3 方向罗盘**：在 VIA 鼠标图右侧直接显示 8 个手势方向（虚拟 Row 1），支持任意键盘键、组合快捷键、VIA 宏及自定义机械分段滚轮（`Scr ↑/↓/←/→`）：
      ```text
        [ 左侧：8 个实体按键 ]       [ ↖ ] [ ↑ ] [ ↗ ]
                                     [ ← ]  (球) [ → ]
@@ -60,7 +60,8 @@ VIA 滑动条的原始范围是 `0`–`60000`，线性映射到实际曲线参�
 ## 项目结构
 
 * `firmware/keymaps/custom/` — 定制 QMK keymap（`config.h`、`keymap.c`、`keymap.json`、`rules.mk`）
-* `via/aplus.json` — 完整 VIA v3 键盘定义（含自定义键名与 Maccel 滑动条菜单）
+* `firmware/patch-qmk-matrix.py` — 编译时为上游 Ploopy A+ 定义注入虚拟 Row 1 与 `LAYOUT_compass`
+* `via/aplus.json` — 完整 VIA v3 键盘定义（含 3×3 手势罗盘、自定义键名与 Maccel 滑动条菜单）
 * `web/patch-via-app.mjs` — 构建时自动将 `via/aplus.json` 注入 `the-via/app` 并适配 GitHub Pages 子路径
 * `.github/workflows/build-firmware.yml` — 自动编译 `.uf2` 并发布到 Releases
 * `.github/workflows/deploy-via-pages.yml` — 自动构建并部署专属 VIA 配置页到 GitHub Pages

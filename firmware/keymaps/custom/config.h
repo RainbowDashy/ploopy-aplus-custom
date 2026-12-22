@@ -11,6 +11,7 @@
 
 /* Custom DPI tiers (default: 2000 DPI). */
 #define PLOOPY_DPI_OPTIONS { 800, 1600, 2000 }
+#define PLOOPY_DPI_OPTION_COUNT 3
 #define PLOOPY_DPI_DEFAULT 2
 
 /* Default Maccel (drashna/pointing_device_accel) curve parameters.

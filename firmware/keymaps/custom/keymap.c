@@ -41,6 +41,7 @@ const rgblight_segment_t PROGMEM righty_nav_layer_colour[] =        RGBLIGHT_LAY
 const rgblight_segment_t PROGMEM lefty_nav_layer_colour[] =         RGBLIGHT_LAYER_SEGMENTS( {0, 2, HSV_NAVGREEN} );
 const rgblight_segment_t PROGMEM control_layer_colour[] =           RGBLIGHT_LAYER_SEGMENTS( {0, 2, HSV_RED} );
 const rgblight_segment_t PROGMEM gesture_layer_colour[] =           RGBLIGHT_LAYER_SEGMENTS( {0, 2, HSV_GESTUREYELLOW} );
+const rgblight_segment_t PROGMEM custom_layer_colour[] =            RGBLIGHT_LAYER_SEGMENTS( {0, 2, HSV_CYAN} );
 const rgblight_segment_t PROGMEM option_changed_layer_colour[] =    RGBLIGHT_LAYER_SEGMENTS( {0, 2, HSV_OPTIONCHANGED} );
 
 /* Lighting layer definitions. Later layers take precedence, so these
@@ -50,6 +51,7 @@ const rgblight_segment_t* const PROGMEM my_rgb_layers[] = RGBLIGHT_LAYERS_LIST(
     lefty_nav_layer_colour,
     control_layer_colour,
     gesture_layer_colour,
+    custom_layer_colour,
     option_changed_layer_colour
 );
 
@@ -59,7 +61,8 @@ enum {
     LEFTY_NAV_LAYER_COLOUR,
     CONTROL_LAYER_COLOUR,
     GESTURE_LAYER_COLOUR,
-    OPTION_CHANGED_LAYER_COLOUR    
+    CUSTOM_LAYER_COLOUR,
+    OPTION_CHANGED_LAYER_COLOUR
 };
 
  /* EEPROM memory for the various persistent states that the A+ can have. 
@@ -73,8 +76,9 @@ typedef union {
     bool    horizontal_scroll_arrows :1;
     bool    vertical_scroll_arrows :1;
     bool    drag_scroll_mode :1;
-    uint8_t led_brightness: 8;
-    uint8_t config_version: 8;
+    uint8_t _reserved :4;
+    uint8_t led_brightness :8;
+    uint8_t config_version :8;
   };
 } user_config_t;
 
@@ -196,63 +200,30 @@ static bool gesture_has_diagonals(uint8_t layer) {
     return false;
 }
 
-static bool execute_gesture_keycode(uint16_t kc) {
-    if (kc == KC_NO || kc == KC_TRNS) {
-        return false;
-    }
-
-    switch (kc) {
-        case PKC_STEP_SCROLL_UP:
-            pending_step_scroll_v += get_step_scroll_delta();
-            return true;
-        case PKC_STEP_SCROLL_DOWN:
-            pending_step_scroll_v -= get_step_scroll_delta();
-            return true;
-        case PKC_STEP_SCROLL_LEFT:
-            pending_step_scroll_h -= get_step_scroll_delta();
-            return true;
-        case PKC_STEP_SCROLL_RIGHT:
-            pending_step_scroll_h += get_step_scroll_delta();
-            return true;
-        case PKC_DESKTOP_PREV:
-            tap_desktop_switch(false);
-            return true;
-        case PKC_DESKTOP_NEXT:
-            tap_desktop_switch(true);
-            return true;
-        case PKC_TOGGLE_ACCEL:
-            pointing_device_accel_toggle_enabled();
-            return true;
-        case PKC_BLINKY_DPI_CONFIG:
-            cycle_dpi();
-            return true;
-        default:
-            break;
-    }
-
-#ifdef DYNAMIC_KEYMAP_ENABLE
-    if (kc >= QK_MACRO && kc <= QK_MACRO_MAX) {
-        dynamic_keymap_macro_send(kc - QK_MACRO);
-        return true;
-    }
-#endif
-
-    tap_code16(kc);
-    return true;
+static uint8_t get_safe_dpi_index(void) {
+    return (keyboard_config.dpi_config < PLOOPY_DPI_OPTION_COUNT) ? keyboard_config.dpi_config : PLOOPY_DPI_DEFAULT;
 }
 
-/* Override default function in submodule code: read the keycode assigned to this
-   direction in the active layer's virtual 3x3 compass (Row 1) in VIA and execute it. */
+/* Override default function in submodule code: dispatch the virtual Row 1 compass key
+   through QMK's full action pipeline so basic keys, mod combos, macros, layer keys,
+   and all custom keycodes work natively without truncating quantum keycodes. */
 void pointing_device_gestures_trigger(uint8_t direction) {
     uint8_t  active_layer = get_highest_layer(layer_state);
     uint16_t kc           = gesture_get_keycode(active_layer, direction);
-    if (!execute_gesture_keycode(kc)) {
+    if (kc == KC_NO || kc == KC_TRNS) {
         return;
     }
 
-    /* Flash light to indicate successful gesture processing (crisp brief blink for scroll ticks). */
-    uint16_t blink_ms = is_step_scroll_keycode(kc) ? (OPTION_CHANGE_BLINK_TIMEOUT / 2) : (OPTION_CHANGE_BLINK_TIMEOUT * 2);
-    rgblight_blink_layer(OPTION_CHANGED_LAYER_COLOUR, blink_ms);
+    action_exec(MAKE_KEYEVENT(1, direction, true));
+    action_exec(MAKE_KEYEVENT(1, direction, false));
+
+    /* Skip generic blink if the triggered keycode already drives its own LED feedback. */
+    if (kc != PKC_TOGGLE_ACCEL && kc != PKC_BLINKY_DPI_CONFIG &&
+        kc != PKC_TGL_MIRROR && kc != PKC_TGL_VERT_SCRL &&
+        kc != PKC_TGL_HORIZ_SCRL && kc != PKC_TGL_DRAG_SCRL) {
+        uint16_t blink_ms = is_step_scroll_keycode(kc) ? (OPTION_CHANGE_BLINK_TIMEOUT / 2) : (OPTION_CHANGE_BLINK_TIMEOUT * 2);
+        rgblight_blink_layer(OPTION_CHANGED_LAYER_COLOUR, blink_ms);
+    }
 }
 
 /* Mouse gestures keymap. Since we cannot use custom keycodes in this array and
@@ -339,6 +310,7 @@ layer_state_t layer_state_set_user(layer_state_t state) {
             rgblight_set_layer_state(LEFTY_NAV_LAYER_COLOUR, false);
             rgblight_set_layer_state(CONTROL_LAYER_COLOUR, false);
             rgblight_set_layer_state(GESTURE_LAYER_COLOUR, false);
+            rgblight_set_layer_state(CUSTOM_LAYER_COLOUR, false);
 
             dprintf("change layer: right-handed nav\n");
             break;
@@ -348,6 +320,7 @@ layer_state_t layer_state_set_user(layer_state_t state) {
             rgblight_set_layer_state(RIGHTY_NAV_LAYER_COLOUR, false);
             rgblight_set_layer_state(CONTROL_LAYER_COLOUR, false);
             rgblight_set_layer_state(GESTURE_LAYER_COLOUR, false);
+            rgblight_set_layer_state(CUSTOM_LAYER_COLOUR, false);
 
             dprintf("change layer: left-handed nav\n");
             break;
@@ -357,6 +330,7 @@ layer_state_t layer_state_set_user(layer_state_t state) {
             rgblight_set_layer_state(RIGHTY_NAV_LAYER_COLOUR, false);
             rgblight_set_layer_state(LEFTY_NAV_LAYER_COLOUR, false);
             rgblight_set_layer_state(GESTURE_LAYER_COLOUR, false);
+            rgblight_set_layer_state(CUSTOM_LAYER_COLOUR, false);
 
             dprintf("change layer: control\n");
             break;
@@ -366,15 +340,18 @@ layer_state_t layer_state_set_user(layer_state_t state) {
             rgblight_set_layer_state(RIGHTY_NAV_LAYER_COLOUR, false);
             rgblight_set_layer_state(LEFTY_NAV_LAYER_COLOUR, false);
             rgblight_set_layer_state(CONTROL_LAYER_COLOUR, false);
+            rgblight_set_layer_state(CUSTOM_LAYER_COLOUR, false);
 
             dprintf("change layer: gesture\n");
             break;
         default:
+            rgblight_set_layer_state(CUSTOM_LAYER_COLOUR, true);
+
             rgblight_set_layer_state(RIGHTY_NAV_LAYER_COLOUR, false);
             rgblight_set_layer_state(LEFTY_NAV_LAYER_COLOUR, false);
             rgblight_set_layer_state(CONTROL_LAYER_COLOUR, false);
             rgblight_set_layer_state(GESTURE_LAYER_COLOUR, false);
-            rgblight_setrgb(RGB_CYAN);
+
             dprintf("change layer: custom layer %d\n", get_highest_layer(state));
             break;
     }
@@ -391,12 +368,25 @@ void eeconfig_init_user(void) {
     user_config.vertical_scroll_arrows = false;     // False = Scroll events, True = up/down arrows.
     user_config.drag_scroll_mode = false;           // Hold to activate.
     user_config.led_brightness = 4;                 // Brightest mode by default.
+    user_config.config_version = USER_CONFIG_VERSION;
 
     eeconfig_update_user(user_config.raw);
     eeconfig_init_pointing_device();
 }
 
 void keyboard_pre_init_user(void) {
+
+    /* Sanitize saved DPI index before pointing_device_init_kb() runs:
+     * upstream ploopyco.c uses `>` instead of `>=`, which would read dpi_array[3]
+     * out-of-bounds or trigger eeconfig_init_kb() (wiping Maccel & user_config)
+     * when upgrading from 5-tier DPI (indices 3 or 4) to 3-tier DPI. */
+    if (eeconfig_is_enabled()) {
+        keyboard_config.raw = eeconfig_read_kb();
+        if (keyboard_config.dpi_config >= PLOOPY_DPI_OPTION_COUNT) {
+            keyboard_config.dpi_config = PLOOPY_DPI_DEFAULT;
+            eeconfig_update_kb(keyboard_config.raw);
+        }
+    }
 
     /* Set up GPIO for both TMAG sensors. */
     gpio_set_pin_output_push_pull(TMAG5273_D0_PWR_PIN);
@@ -444,19 +434,10 @@ void keyboard_post_init_user(void) {
     /* Load up configuration details from the EEPROM. */
     user_config.raw = eeconfig_read_user();
 
-#ifdef DYNAMIC_KEYMAP_ENABLE
-    /* One-time auto-migration from stock Ploopy A+ EEPROM (SAFE_RANGE / CUSTOM(64..71))
-     * to our QK_KB_2..QK_KB_10 keycodes so VIA immediately shows clean key names. */
-    if (dynamic_keymap_get_keycode(0, 0, 6) == (SAFE_RANGE + 4) &&
-        dynamic_keymap_get_keycode(0, 0, 3) == (SAFE_RANGE + 5)) {
-        dynamic_keymap_reset();
-    }
-#endif
-
-    /* One-time auto-migration from 1x8 firmware to 2x8 virtual-compass layout:
+    /* One-time auto-migration from stock or 1x8 firmware to 2x8 virtual-compass layout:
      * sets default DPI to 2000 and rebuilds VIA dynamic keymap & macro storage
      * for the expanded 2x8 matrix (Maccel settings are preserved). */
-    if (user_config.config_version < USER_CONFIG_VERSION) {
+    if (user_config.config_version != USER_CONFIG_VERSION) {
         keyboard_config.dpi_config = PLOOPY_DPI_DEFAULT;
         eeconfig_update_kb(keyboard_config.raw);
         pointing_device_set_cpi(dpi_array[keyboard_config.dpi_config]);
@@ -470,13 +451,17 @@ void keyboard_post_init_user(void) {
         eeconfig_update_user(user_config.raw);
     }
 
-    /* Guard against uninitialized/NaN EEPROM bytes when upgrading from stock firmware. */
-    if (isnan(g_pointing_device_accel_config.takeoff) ||
-        isnan(g_pointing_device_accel_config.growth_rate) ||
-        isnan(g_pointing_device_accel_config.offset) ||
-        isnan(g_pointing_device_accel_config.limit) ||
-        g_pointing_device_accel_config.takeoff < 0.0f ||
+    /* Guard against uninitialized/NaN/Inf/subnormal EEPROM bytes when upgrading from stock firmware. */
+    if (!isfinite(g_pointing_device_accel_config.takeoff) ||
+        !isfinite(g_pointing_device_accel_config.growth_rate) ||
+        !isfinite(g_pointing_device_accel_config.offset) ||
+        !isfinite(g_pointing_device_accel_config.limit) ||
+        g_pointing_device_accel_config.takeoff < 0.5f ||
         g_pointing_device_accel_config.takeoff > 5.0f ||
+        g_pointing_device_accel_config.growth_rate <= 0.0f ||
+        g_pointing_device_accel_config.growth_rate > 5.0f ||
+        g_pointing_device_accel_config.offset < 0.0f ||
+        g_pointing_device_accel_config.offset > 15.0f ||
         g_pointing_device_accel_config.limit < 0.0f ||
         g_pointing_device_accel_config.limit > 1.0f) {
         eeconfig_init_pointing_device();
@@ -574,21 +559,26 @@ bool process_record_user(uint16_t keycode, keyrecord_t* record) {
         case PKC_GESTURE:
         case SAFE_RANGE + 4:
             if (record->event.pressed) {
-                if (layer_state_is(LAYER_GESTURE)) {
+                if (get_highest_layer(layer_state) == LAYER_GESTURE) {
                     layer_off(LAYER_GESTURE);
                 } else {
-                    layer_off(LAYER_CONTROL);
-                    layer_on(LAYER_GESTURE);
+                    /* Clear Control and higher custom layers 4..7 so Layer 3 becomes active on top. */
+                    layer_state_set((layer_state & ~((layer_state_t)0xF0 | ((layer_state_t)1 << LAYER_CONTROL))) | ((layer_state_t)1 << LAYER_GESTURE));
                 }
             }
             return true;
         case TG(LAYER_CONTROL):
-            if (record->event.pressed && layer_state_is(LAYER_GESTURE)) {
-                layer_off(LAYER_GESTURE);
+            if (record->event.pressed && get_highest_layer(layer_state) >= LAYER_GESTURE) {
+                /* Exit Gesture / higher custom layers so Control Layer becomes active on top. */
+                layer_state_set(layer_state & ~((layer_state_t)0xF8));
             }
             return true;
         case PKC_DRAG_SCROLL:
         case SAFE_RANGE + 5:
+            if (record->event.pressed && is_gesture_layer_active(get_highest_layer(layer_state))) {
+                /* Exit active gesture layer so Drag Scroll and Gesture mode don't conflict silently. */
+                layer_state_set(layer_state & ~((layer_state_t)0xF8));
+            }
             if( user_config.drag_scroll_mode ) {
                 if (record->event.pressed) {
                     toggle_drag_scroll();
@@ -625,8 +615,9 @@ bool process_record_user(uint16_t keycode, keyrecord_t* record) {
             if (record->event.pressed) {
                 cycle_dpi();
 
-                dprintf("DPI changed. Current DPI = %d\n", dpi_array[keyboard_config.dpi_config]);
-                rgblight_blink_layer_repeat(OPTION_CHANGED_LAYER_COLOUR, OPTION_CHANGE_BLINK_TIMEOUT, keyboard_config.dpi_config + 1);
+                uint8_t dpi_idx = get_safe_dpi_index();
+                dprintf("DPI changed. Current DPI = %d\n", dpi_array[dpi_idx]);
+                rgblight_blink_layer_repeat(OPTION_CHANGED_LAYER_COLOUR, OPTION_CHANGE_BLINK_TIMEOUT, dpi_idx + 1);
             }
             return true;
         case PKC_TOGGLE_ACCEL:
@@ -725,7 +716,7 @@ report_mouse_t pointing_device_task_user(report_mouse_t mouse_report) {
             gesture_accum_x += mouse_report.x;
             gesture_accum_y += mouse_report.y;
 
-            uint16_t current_dpi      = dpi_array[keyboard_config.dpi_config];
+            uint16_t current_dpi      = dpi_array[get_safe_dpi_index()];
             int32_t  step_threshold   = (int32_t)current_dpi / GESTURE_STEP_DPI_DIVISOR;
             int32_t  scroll_threshold = (int32_t)current_dpi / GESTURE_SCROLL_STEP_DPI_DIVISOR;
             if (step_threshold < 40) {
@@ -735,25 +726,25 @@ report_mouse_t pointing_device_task_user(report_mouse_t mouse_report) {
                 scroll_threshold = 40;
             }
 
-            int32_t min_threshold = (scroll_threshold < step_threshold) ? scroll_threshold : step_threshold;
-            int32_t dist_sq       = gesture_accum_x * gesture_accum_x + gesture_accum_y * gesture_accum_y;
+            int64_t min_threshold = (scroll_threshold < step_threshold) ? scroll_threshold : step_threshold;
+            int64_t dist_sq = (int64_t)gesture_accum_x * gesture_accum_x + (int64_t)gesture_accum_y * gesture_accum_y;
             if (dist_sq >= min_threshold * min_threshold) {
-                float   angle_deg = 180.0f * atan2f((float)gesture_accum_y, (float)gesture_accum_x) / (float)M_PI;
-                int16_t id        = (int16_t)angle_deg;
+                float angle_deg = 180.0f * atan2f((float)gesture_accum_y, (float)gesture_accum_x) / (float)M_PI;
+                if (angle_deg < 0.0f) {
+                    angle_deg += 360.0f;
+                }
 
                 uint8_t direction_idx;
                 if (gesture_has_diagonals(active_layer)) {
-                    const int directional_split = 8;
-                    direction_idx =
-                        ((id + 360 + 360 / directional_split / 2) % 360 / (360 / directional_split)) % directional_split;
+                    direction_idx = ((uint8_t)floorf((angle_deg + 22.5f) / 45.0f)) % 8;
                 } else {
                     /* All 4 diagonal compass keys are empty: widen N/S/E/W to 90 deg sectors. */
-                    uint8_t quad  = ((id + 360 + 45) % 360 / 90) % 4;
+                    uint8_t quad  = ((uint8_t)floorf((angle_deg + 45.0f) / 90.0f)) % 4;
                     direction_idx = quad * 2;
                 }
 
                 uint16_t kc            = gesture_get_keycode(active_layer, direction_idx);
-                int32_t  req_threshold = is_step_scroll_keycode(kc) ? scroll_threshold : step_threshold;
+                int64_t  req_threshold = is_step_scroll_keycode(kc) ? scroll_threshold : step_threshold;
                 if (dist_sq >= req_threshold * req_threshold) {
                     gesture_accum_x = 0;
                     gesture_accum_y = 0;

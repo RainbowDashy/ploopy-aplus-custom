@@ -83,4 +83,4 @@ jobs:
           gh release create latest "$UF2_FILE" \
             --repo "${{ github.repository }}" \
             --title "Latest Ploopy A+ Custom Firmware" \
-            --notes "Built from commit ${{ github.sha }}. Includes Maccel (pointing_device_accel) with live VIA sliders, Toggle Accel keycode, and clean VIA key labels."
+            --notes "Built from commit ${{ github.sha }}. Includes Maccel (pointing_device_accel) with live VIA sliders, 800/1600/2000 DPI (default 2000), swapped middle/right click defaults, and VIA-configurable 3x3 gesture compass with discrete mechanical step scroll."

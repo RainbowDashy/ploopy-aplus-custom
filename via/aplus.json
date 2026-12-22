@@ -65,22 +65,22 @@
     {
       "name": "Step Scroll Up",
       "title": "Discrete 1-notch mechanical mouse wheel up (+120 Win/Linux, +1 macOS)",
-      "shortName": "StepScrU"
+      "shortName": "Scr ↑"
     },
     {
       "name": "Step Scroll Down",
       "title": "Discrete 1-notch mechanical mouse wheel down (-120 Win/Linux, -1 macOS)",
-      "shortName": "StepScrD"
+      "shortName": "Scr ↓"
     },
     {
       "name": "Step Scroll Left",
       "title": "Discrete 1-notch mechanical mouse wheel left (-120 Win/Linux, -1 macOS)",
-      "shortName": "StepScrL"
+      "shortName": "Scr ←"
     },
     {
       "name": "Step Scroll Right",
       "title": "Discrete 1-notch mechanical mouse wheel right (+120 Win/Linux, +1 macOS)",
-      "shortName": "StepScrR"
+      "shortName": "Scr →"
     },
     {
       "name": "Prev Desktop",
