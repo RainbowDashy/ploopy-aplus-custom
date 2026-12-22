@@ -27,11 +27,12 @@ jobs:
           repository: ploopyco/qmk_firmware
           ref: ploopyco/a+
           path: qmk_firmware
-          submodules: recursive
           fetch-depth: 1
 
-      - name: Clone drashna QMK community modules
+      - name: Init QMK lib submodules and clone drashna modules
         run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/qmk_firmware"
+          git -C qmk_firmware submodule update --init --recursive --depth 1 lib/
           rm -rf qmk_firmware/modules/drashna
           git clone --depth 1 https://github.com/drashna/qmk_modules.git qmk_firmware/modules/drashna
 
