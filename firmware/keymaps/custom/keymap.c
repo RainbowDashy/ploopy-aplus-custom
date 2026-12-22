@@ -64,6 +64,8 @@ enum {
 
  /* EEPROM memory for the various persistent states that the A+ can have. 
     See eeconfig_init_user() for default values and meanings. */
+#define USER_CONFIG_VERSION 1
+
 typedef union {
   uint32_t raw;
   struct {
@@ -72,12 +74,13 @@ typedef union {
     bool    vertical_scroll_arrows :1;
     bool    drag_scroll_mode :1;
     uint8_t led_brightness: 8;
+    uint8_t config_version: 8;
   };
 } user_config_t;
 
 user_config_t user_config;
 
-/* Add custom keycodes in QK_KB range (CUSTOM(2)..CUSTOM(10)) so VIA displays
+/* Add custom keycodes in QK_KB range (CUSTOM(2)..CUSTOM(16)) so VIA displays
  * clean human-readable names instead of CUSTOM(64)..CUSTOM(71). */
 enum my_keycodes {
   PKC_TGL_MIRROR = QK_KB_2,
@@ -88,93 +91,168 @@ enum my_keycodes {
   PKC_DRAG_SCROLL,
   PKC_ADJUST_LED_BRIGHTNESS,
   PKC_BLINKY_DPI_CONFIG,
-  PKC_TOGGLE_ACCEL
+  PKC_TOGGLE_ACCEL,
+  PKC_STEP_SCROLL_UP,
+  PKC_STEP_SCROLL_DOWN,
+  PKC_STEP_SCROLL_LEFT,
+  PKC_STEP_SCROLL_RIGHT,
+  PKC_DESKTOP_PREV,
+  PKC_DESKTOP_NEXT
 };
 
 /* Provided by drashna/pointing_device_accel module */
 extern void eeconfig_init_pointing_device(void);
 
-/* Disable pointer acceleration while Drag Scroll is active so scrolling stays linear. */
-bool pointing_device_accel_should_process(void) {
-    return !is_drag_scroll;
-}
-
 /* Layer names. */
 enum {
     LAYER_NAV_RIGHT_HANDED = 0,
     LAYER_NAV_LEFT_HANDED,
-    LAYER_CONTROL
+    LAYER_CONTROL,
+    LAYER_GESTURE
 };
 
-/* Override default function in submodule code so that we can blink whenever
-   a successful gesture is registered. */
-void pointing_device_gestures_trigger(uint8_t direction) {
-    
-    /* Directions are numbered off 0-7, starting with east. */
-    switch( direction ) {
-        case 0: /* East, Next Virtual Desktop. */
-            /* On Windows, send CTRL + LGUI + RIGHT. */
-            if ( detected_host_os() == OS_WINDOWS ) {
-                tap_code16( LCG( KC_RIGHT ) );
+/* State variables for continuous fixed-distance gestures on Gesture Layers. */
+static int32_t  gesture_accum_x        = 0;
+static int32_t  gesture_accum_y        = 0;
+static uint32_t gesture_last_move_time = 0;
+
+/* Pending discrete 1-notch mechanical scroll ticks flushed into mouse_report. */
+static int16_t pending_step_scroll_v = 0;
+static int16_t pending_step_scroll_h = 0;
+
+static int16_t get_step_scroll_delta(void) {
+    if (detected_host_os() == OS_WINDOWS || detected_host_os() == OS_LINUX) {
+#ifdef POINTING_DEVICE_HIRES_SCROLL_MULTIPLIER
+        return POINTING_DEVICE_HIRES_SCROLL_MULTIPLIER;
+#else
+        return 120;
+#endif
+    }
+    return 1;
+}
+
+static void tap_desktop_switch(bool next) {
+    uint16_t dir_key = next ? KC_RIGHT : KC_LEFT;
+    if (detected_host_os() == OS_WINDOWS) {
+        tap_code16(LCG(dir_key));
+    } else if (detected_host_os() == OS_LINUX) {
+        tap_code16(LCA(dir_key));
+    } else {
+        tap_code16(LCTL(dir_key));
+    }
+}
+
+static bool is_step_scroll_keycode(uint16_t kc) {
+    return kc == PKC_STEP_SCROLL_UP || kc == PKC_STEP_SCROLL_DOWN ||
+           kc == PKC_STEP_SCROLL_LEFT || kc == PKC_STEP_SCROLL_RIGHT;
+}
+
+/* Virtual Row 1 stores the 3x3 gesture compass for each layer (col == direction 0..7):
+ *   0: E (->), 1: SE, 2: S (v), 3: SW, 4: W (<-), 5: NW, 6: N (^), 7: NE */
+static uint16_t gesture_get_keycode(uint8_t layer, uint8_t direction) {
+    if (direction >= 8 || layer >= DYNAMIC_KEYMAP_LAYER_COUNT) {
+        return KC_NO;
+    }
+#ifdef DYNAMIC_KEYMAP_ENABLE
+    return dynamic_keymap_get_keycode(layer, 1, direction);
+#else
+    return KC_NO;
+#endif
+}
+
+/* Layer 3 (LAYER_GESTURE) is always a gesture layer; Layers 4..7 also act as independent
+ * gesture layers whenever at least one direction is assigned in their 3x3 compass. */
+static bool is_gesture_layer_active(uint8_t layer) {
+    if (layer == LAYER_GESTURE) {
+        return true;
+    }
+    if (layer > LAYER_GESTURE) {
+        for (uint8_t dir = 0; dir < 8; dir++) {
+            uint16_t kc = gesture_get_keycode(layer, dir);
+            if (kc != KC_NO && kc != KC_TRNS) {
+                return true;
             }
-            /* On Linux, send CTRL + ALT + RIGHT. */
-            else if( detected_host_os() == OS_LINUX ) {
-                tap_code16( LCA( KC_RIGHT ) );
-            }
-            /* On MacOs, send Control + RIGHT. */
-            else {
-                tap_code16( LCTL( KC_RIGHT ) );
-            }
-            break;
-        case 1: /* South-East, Paste. */
-            tap_code16( C(KC_V) );
-            break;
-        case 2: /* South, Copy. */
-            tap_code16( C(KC_C) );
-            break;
-        case 3: /* South-West, Cut. */
-            tap_code16( C(KC_X) );
-            break;
-        case 4: /* West, Previous Virtual Desktop. */
-            /* On Windows, send CTRL + LGUI + LEFT. */
-            if ( detected_host_os() == OS_WINDOWS ) {
-                tap_code16( LCG( KC_LEFT ) );
-            }
-            /* On Linux, send CTRL + ALT + LEFT. */
-            else if( detected_host_os() == OS_LINUX ) {
-                tap_code16( LCA( KC_LEFT ) );
-            }
-            /* On MacOs, send Control + LEFT. */
-            else {
-                tap_code16( LCTL( KC_LEFT ) );
-            }
-            break;
-        case 5: /* North-West, Undo. */
-            tap_code16( C(KC_Z) );
-            break;
-        case 6: /* North, Play/Pause Audio. */
-            tap_code16( KC_MEDIA_PLAY_PAUSE );
-            break;
-        case 7: /* North-East, Redo. */
-            /* On Windows/Linux, send CTRL + Y. */
-            if ( detected_host_os() == OS_WINDOWS || detected_host_os() == OS_LINUX ) {
-                tap_code16( C(KC_Y) );
-            }
-            /* On MacOs, send CMD + SHIFT + Z. */
-            else {
-                register_code(KC_LCMD);
-                register_code(KC_LSFT);
-                tap_code(KC_Z);
-                unregister_code(KC_LCMD);
-                unregister_code(KC_LSFT);
-            }
-            break;
+        }
+    }
+    return false;
+}
+
+/* Disable pointer acceleration while Drag Scroll or Gesture Layer is active
+ * so scrolling and gesture step distances stay linear and predictable. */
+bool pointing_device_accel_should_process(void) {
+    return !is_drag_scroll && !is_gesture_layer_active(get_highest_layer(layer_state));
+}
+
+/* Auto-switch between 4-way (90 deg sectors) and 8-way (45 deg sectors) per active layer:
+ * if all 4 diagonal compass slots are KC_NO / KC_TRNS, widen N/S/E/W to 90 deg. */
+static bool gesture_has_diagonals(uint8_t layer) {
+    static const uint8_t diag_dirs[4] = {1, 3, 5, 7};
+    for (uint8_t i = 0; i < 4; i++) {
+        uint16_t kc = gesture_get_keycode(layer, diag_dirs[i]);
+        if (kc != KC_NO && kc != KC_TRNS) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool execute_gesture_keycode(uint16_t kc) {
+    if (kc == KC_NO || kc == KC_TRNS) {
+        return false;
+    }
+
+    switch (kc) {
+        case PKC_STEP_SCROLL_UP:
+            pending_step_scroll_v += get_step_scroll_delta();
+            return true;
+        case PKC_STEP_SCROLL_DOWN:
+            pending_step_scroll_v -= get_step_scroll_delta();
+            return true;
+        case PKC_STEP_SCROLL_LEFT:
+            pending_step_scroll_h -= get_step_scroll_delta();
+            return true;
+        case PKC_STEP_SCROLL_RIGHT:
+            pending_step_scroll_h += get_step_scroll_delta();
+            return true;
+        case PKC_DESKTOP_PREV:
+            tap_desktop_switch(false);
+            return true;
+        case PKC_DESKTOP_NEXT:
+            tap_desktop_switch(true);
+            return true;
+        case PKC_TOGGLE_ACCEL:
+            pointing_device_accel_toggle_enabled();
+            return true;
+        case PKC_BLINKY_DPI_CONFIG:
+            cycle_dpi();
+            return true;
         default:
             break;
     }
 
-    /* Flash light to indicate successful gesture processing. */
-    rgblight_blink_layer(OPTION_CHANGED_LAYER_COLOUR, OPTION_CHANGE_BLINK_TIMEOUT*2);
+#ifdef DYNAMIC_KEYMAP_ENABLE
+    if (kc >= QK_MACRO && kc <= QK_MACRO_MAX) {
+        dynamic_keymap_macro_send(kc - QK_MACRO);
+        return true;
+    }
+#endif
+
+    tap_code16(kc);
+    return true;
+}
+
+/* Override default function in submodule code: read the keycode assigned to this
+   direction in the active layer's virtual 3x3 compass (Row 1) in VIA and execute it. */
+void pointing_device_gestures_trigger(uint8_t direction) {
+    uint8_t  active_layer = get_highest_layer(layer_state);
+    uint16_t kc           = gesture_get_keycode(active_layer, direction);
+    if (!execute_gesture_keycode(kc)) {
+        return;
+    }
+
+    /* Flash light to indicate successful gesture processing (crisp brief blink for scroll ticks). */
+    uint16_t blink_ms = is_step_scroll_keycode(kc) ? (OPTION_CHANGE_BLINK_TIMEOUT / 2) : (OPTION_CHANGE_BLINK_TIMEOUT * 2);
+    rgblight_blink_layer(OPTION_CHANGED_LAYER_COLOUR, blink_ms);
 }
 
 /* Mouse gestures keymap. Since we cannot use custom keycodes in this array and
@@ -184,36 +262,83 @@ void pointing_device_gestures_trigger(uint8_t direction) {
 const uint16_t PROGMEM pointing_device_gestures[NUM_GESTURE_DIRECTIONS] =
     GESTURES_CARDINAL_AND_ORDINAL_DIRECTIONS( KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO );
 
-/* Keymap. */
+/* Keymap: Row 0 = 8 physical buttons, Row 1 = virtual 3x3 gesture compass in VIA:
+ *   [NW] [N] [NE]
+ *   [W]      [E]
+ *   [SW] [S] [SE] */
 const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
     // Base layer with all of the mouse-related stuff for everyday use.
-    [LAYER_NAV_RIGHT_HANDED] = LAYOUT(  MS_BTN4, MS_BTN5, PKC_DRAG_SCROLL, MS_BTN2, 
-                                        MS_BTN1, MS_BTN3, 
-                                        PKC_GESTURE, TG(LAYER_CONTROL) ),
+    [LAYER_NAV_RIGHT_HANDED] = LAYOUT_compass(
+        MS_BTN4, MS_BTN5, PKC_DRAG_SCROLL, MS_BTN3,
+        MS_BTN1, MS_BTN2,
+        PKC_GESTURE, TG(LAYER_CONTROL),
+        KC_NO, KC_NO, KC_NO,
+        KC_NO,        KC_NO,
+        KC_NO, KC_NO, KC_NO
+    ),
     // Mirror-image of right-handed layout for lefties.
-    [LAYER_NAV_LEFT_HANDED] = LAYOUT(   MS_BTN2, PKC_DRAG_SCROLL, MS_BTN4, MS_BTN5, 
-                                        MS_BTN3, MS_BTN1, 
-                                        TG(LAYER_CONTROL), PKC_GESTURE ),
+    [LAYER_NAV_LEFT_HANDED] = LAYOUT_compass(
+        MS_BTN3, PKC_DRAG_SCROLL, MS_BTN4, MS_BTN5,
+        MS_BTN2, MS_BTN1,
+        TG(LAYER_CONTROL), PKC_GESTURE,
+        KC_NO, KC_NO, KC_NO,
+        KC_NO,        KC_NO,
+        KC_NO, KC_NO, KC_NO
+    ),
     // Layer for all of the customization options.
-    [LAYER_CONTROL] = LAYOUT(           PKC_BLINKY_DPI_CONFIG, PKC_ADJUST_LED_BRIGHTNESS, PKC_TGL_VERT_SCRL, PKC_TGL_HORIZ_SCRL,
-                                        PKC_TGL_MIRROR, PKC_TGL_DRAG_SCRL, 
-                                        TG(LAYER_CONTROL), TG(LAYER_CONTROL) ),
-    [3] = LAYOUT( _______, _______, _______, _______, _______, _______, _______, _______ ),
-    [4] = LAYOUT( _______, _______, _______, _______, _______, _______, _______, _______ ),
-    [5] = LAYOUT( _______, _______, _______, _______, _______, _______, _______, _______ ),
-    [6] = LAYOUT( _______, _______, _______, _______, _______, _______, _______, _______ ),
-    [7] = LAYOUT( _______, _______, _______, _______, _______, _______, _______, _______ )
+    [LAYER_CONTROL] = LAYOUT_compass(
+        PKC_BLINKY_DPI_CONFIG, PKC_ADJUST_LED_BRIGHTNESS, PKC_TGL_VERT_SCRL, PKC_TGL_HORIZ_SCRL,
+        PKC_TGL_MIRROR, PKC_TGL_DRAG_SCRL,
+        TG(LAYER_CONTROL), TG(LAYER_CONTROL),
+        KC_NO, KC_NO, KC_NO,
+        KC_NO,        KC_NO,
+        KC_NO, KC_NO, KC_NO
+    ),
+    // Gesture layer (Layer 3): customizable physical buttons (left) + 3x3 gesture compass (right).
+    // Leave all 4 diagonal compass keys as KC_NO or _______ for automatic 4-way mode (90 deg sectors).
+    [LAYER_GESTURE] = LAYOUT_compass(
+        _______, _______, _______, _______,
+        _______, _______,
+        _______, _______,
+        KC_NO,            PKC_STEP_SCROLL_UP,   KC_NO,
+        PKC_DESKTOP_PREV,                       PKC_DESKTOP_NEXT,
+        KC_NO,            PKC_STEP_SCROLL_DOWN, KC_NO
+    ),
+    [4] = LAYOUT_compass(
+        _______, _______, _______, _______, _______, _______, _______, _______,
+        KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO
+    ),
+    [5] = LAYOUT_compass(
+        _______, _______, _______, _______, _______, _______, _______, _______,
+        KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO
+    ),
+    [6] = LAYOUT_compass(
+        _______, _______, _______, _______, _______, _______, _______, _______,
+        KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO
+    ),
+    [7] = LAYOUT_compass(
+        _______, _______, _______, _______, _______, _______, _______, _______,
+        KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO
+    )
 };
 
 /* Called whenever layers are modified. */
 layer_state_t layer_state_set_user(layer_state_t state) {
+    /* Reset continuous gesture accumulator on layer changes; cancel Drag Scroll in gesture mode. */
+    gesture_accum_x = 0;
+    gesture_accum_y = 0;
+    if (is_gesture_layer_active(get_highest_layer(state))) {
+        is_drag_scroll = false;
+    }
+
     /* Set layer colours. */
     switch (get_highest_layer(state)) {
         case LAYER_NAV_RIGHT_HANDED:
             rgblight_set_layer_state(RIGHTY_NAV_LAYER_COLOUR, true);
-            
+
             rgblight_set_layer_state(LEFTY_NAV_LAYER_COLOUR, false);
-            rgblight_set_layer_state(CONTROL_LAYER_COLOUR, false);            
+            rgblight_set_layer_state(CONTROL_LAYER_COLOUR, false);
+            rgblight_set_layer_state(GESTURE_LAYER_COLOUR, false);
 
             dprintf("change layer: right-handed nav\n");
             break;
@@ -221,21 +346,36 @@ layer_state_t layer_state_set_user(layer_state_t state) {
             rgblight_set_layer_state(LEFTY_NAV_LAYER_COLOUR, true);
 
             rgblight_set_layer_state(RIGHTY_NAV_LAYER_COLOUR, false);
-            rgblight_set_layer_state(CONTROL_LAYER_COLOUR, false);  
+            rgblight_set_layer_state(CONTROL_LAYER_COLOUR, false);
+            rgblight_set_layer_state(GESTURE_LAYER_COLOUR, false);
 
             dprintf("change layer: left-handed nav\n");
             break;
         case LAYER_CONTROL:
             rgblight_set_layer_state(CONTROL_LAYER_COLOUR, true);
-            
+
             rgblight_set_layer_state(RIGHTY_NAV_LAYER_COLOUR, false);
-            rgblight_set_layer_state(LEFTY_NAV_LAYER_COLOUR, false); 
+            rgblight_set_layer_state(LEFTY_NAV_LAYER_COLOUR, false);
+            rgblight_set_layer_state(GESTURE_LAYER_COLOUR, false);
 
             dprintf("change layer: control\n");
             break;
+        case LAYER_GESTURE:
+            rgblight_set_layer_state(GESTURE_LAYER_COLOUR, true);
+
+            rgblight_set_layer_state(RIGHTY_NAV_LAYER_COLOUR, false);
+            rgblight_set_layer_state(LEFTY_NAV_LAYER_COLOUR, false);
+            rgblight_set_layer_state(CONTROL_LAYER_COLOUR, false);
+
+            dprintf("change layer: gesture\n");
+            break;
         default:
+            rgblight_set_layer_state(RIGHTY_NAV_LAYER_COLOUR, false);
+            rgblight_set_layer_state(LEFTY_NAV_LAYER_COLOUR, false);
+            rgblight_set_layer_state(CONTROL_LAYER_COLOUR, false);
+            rgblight_set_layer_state(GESTURE_LAYER_COLOUR, false);
             rgblight_setrgb(RGB_CYAN);
-            dprintf("change layer: oopsie, invalid layer!\n");
+            dprintf("change layer: custom layer %d\n", get_highest_layer(state));
             break;
     }
     return state;
@@ -312,6 +452,23 @@ void keyboard_post_init_user(void) {
         dynamic_keymap_reset();
     }
 #endif
+
+    /* One-time auto-migration from 1x8 firmware to 2x8 virtual-compass layout:
+     * sets default DPI to 2000 and rebuilds VIA dynamic keymap & macro storage
+     * for the expanded 2x8 matrix (Maccel settings are preserved). */
+    if (user_config.config_version < USER_CONFIG_VERSION) {
+        keyboard_config.dpi_config = PLOOPY_DPI_DEFAULT;
+        eeconfig_update_kb(keyboard_config.raw);
+        pointing_device_set_cpi(dpi_array[keyboard_config.dpi_config]);
+
+#ifdef DYNAMIC_KEYMAP_ENABLE
+        dynamic_keymap_reset();
+        dynamic_keymap_macro_reset();
+#endif
+
+        user_config.config_version = USER_CONFIG_VERSION;
+        eeconfig_update_user(user_config.raw);
+    }
 
     /* Guard against uninitialized/NaN EEPROM bytes when upgrading from stock firmware. */
     if (isnan(g_pointing_device_accel_config.takeoff) ||
@@ -417,16 +574,19 @@ bool process_record_user(uint16_t keycode, keyrecord_t* record) {
         case PKC_GESTURE:
         case SAFE_RANGE + 4:
             if (record->event.pressed) {
-                /* Send correct gesture mode activation based on preference. */
-                pointing_device_gestures_start();
-                rgblight_set_layer_state(GESTURE_LAYER_COLOUR, true);
+                if (layer_state_is(LAYER_GESTURE)) {
+                    layer_off(LAYER_GESTURE);
+                } else {
+                    layer_off(LAYER_CONTROL);
+                    layer_on(LAYER_GESTURE);
+                }
             }
-            /* Switch is released. */
-            else {
-                pointing_device_gestures_end();
-                rgblight_set_layer_state(GESTURE_LAYER_COLOUR, false);
+            return true;
+        case TG(LAYER_CONTROL):
+            if (record->event.pressed && layer_state_is(LAYER_GESTURE)) {
+                layer_off(LAYER_GESTURE);
             }
-            return true; 
+            return true;
         case PKC_DRAG_SCROLL:
         case SAFE_RANGE + 5:
             if( user_config.drag_scroll_mode ) {
@@ -481,6 +641,36 @@ bool process_record_user(uint16_t keycode, keyrecord_t* record) {
                 }
             }
             return true;
+        case PKC_STEP_SCROLL_UP:
+            if (record->event.pressed) {
+                pending_step_scroll_v += get_step_scroll_delta();
+            }
+            return true;
+        case PKC_STEP_SCROLL_DOWN:
+            if (record->event.pressed) {
+                pending_step_scroll_v -= get_step_scroll_delta();
+            }
+            return true;
+        case PKC_STEP_SCROLL_LEFT:
+            if (record->event.pressed) {
+                pending_step_scroll_h -= get_step_scroll_delta();
+            }
+            return true;
+        case PKC_STEP_SCROLL_RIGHT:
+            if (record->event.pressed) {
+                pending_step_scroll_h += get_step_scroll_delta();
+            }
+            return true;
+        case PKC_DESKTOP_PREV:
+            if (record->event.pressed) {
+                tap_desktop_switch(false);
+            }
+            return true;
+        case PKC_DESKTOP_NEXT:
+            if (record->event.pressed) {
+                tap_desktop_switch(true);
+            }
+            return true;
         default:
             return true;
     }
@@ -499,7 +689,84 @@ int16_t rightwheel_volume_scroll_tick = 0;
 uint32_t leftwheel_timeout = 0;
 uint32_t rightwheel_timeout = 0;
 
+#ifndef GESTURE_STEP_DPI_DIVISOR
+#    define GESTURE_STEP_DPI_DIVISOR 4
+#endif
+#ifndef GESTURE_SCROLL_STEP_DPI_DIVISOR
+#    define GESTURE_SCROLL_STEP_DPI_DIVISOR 6
+#endif
+#ifndef GESTURE_IDLE_RESET_MS
+#    define GESTURE_IDLE_RESET_MS 200
+#endif
+
+static void flush_pending_step_scroll(report_mouse_t* mouse_report) {
+    if (pending_step_scroll_v != 0) {
+        mouse_report->v += pending_step_scroll_v;
+        pending_step_scroll_v = 0;
+    }
+    if (pending_step_scroll_h != 0) {
+        mouse_report->h += pending_step_scroll_h;
+        pending_step_scroll_h = 0;
+    }
+}
+
 report_mouse_t pointing_device_task_user(report_mouse_t mouse_report) {
+    /* On Gesture Layer (Layer 3, or any Layer 4..7 with compass keys assigned), roll
+     * continuously to trigger that layer's 3x3 compass (virtual Row 1) at fixed distance steps. */
+    uint8_t active_layer = get_highest_layer(layer_state);
+    if (is_gesture_layer_active(active_layer)) {
+        if (mouse_report.x != 0 || mouse_report.y != 0) {
+            if (timer_elapsed32(gesture_last_move_time) > GESTURE_IDLE_RESET_MS) {
+                gesture_accum_x = 0;
+                gesture_accum_y = 0;
+            }
+            gesture_last_move_time = timer_read32();
+
+            gesture_accum_x += mouse_report.x;
+            gesture_accum_y += mouse_report.y;
+
+            uint16_t current_dpi      = dpi_array[keyboard_config.dpi_config];
+            int32_t  step_threshold   = (int32_t)current_dpi / GESTURE_STEP_DPI_DIVISOR;
+            int32_t  scroll_threshold = (int32_t)current_dpi / GESTURE_SCROLL_STEP_DPI_DIVISOR;
+            if (step_threshold < 40) {
+                step_threshold = 40;
+            }
+            if (scroll_threshold < 40) {
+                scroll_threshold = 40;
+            }
+
+            int32_t min_threshold = (scroll_threshold < step_threshold) ? scroll_threshold : step_threshold;
+            int32_t dist_sq       = gesture_accum_x * gesture_accum_x + gesture_accum_y * gesture_accum_y;
+            if (dist_sq >= min_threshold * min_threshold) {
+                float   angle_deg = 180.0f * atan2f((float)gesture_accum_y, (float)gesture_accum_x) / (float)M_PI;
+                int16_t id        = (int16_t)angle_deg;
+
+                uint8_t direction_idx;
+                if (gesture_has_diagonals(active_layer)) {
+                    const int directional_split = 8;
+                    direction_idx =
+                        ((id + 360 + 360 / directional_split / 2) % 360 / (360 / directional_split)) % directional_split;
+                } else {
+                    /* All 4 diagonal compass keys are empty: widen N/S/E/W to 90 deg sectors. */
+                    uint8_t quad  = ((id + 360 + 45) % 360 / 90) % 4;
+                    direction_idx = quad * 2;
+                }
+
+                uint16_t kc            = gesture_get_keycode(active_layer, direction_idx);
+                int32_t  req_threshold = is_step_scroll_keycode(kc) ? scroll_threshold : step_threshold;
+                if (dist_sq >= req_threshold * req_threshold) {
+                    gesture_accum_x = 0;
+                    gesture_accum_y = 0;
+
+                    pointing_device_gestures_trigger(direction_idx);
+                }
+            }
+        }
+
+        mouse_report.x = 0;
+        mouse_report.y = 0;
+    }
+
     // throttle reads
     if (timer_elapsed32(last_scroll_time) > 10) {
         uint16_t leftwheel_rawangle = tmag5273_get_angle(TMAG5273_D0_I2C_ADDRESS);
@@ -584,6 +851,7 @@ report_mouse_t pointing_device_task_user(report_mouse_t mouse_report) {
 
             /* Return early -- no other scrolling activity happens in the
                control layer. */
+            flush_pending_step_scroll(&mouse_report);
             return mouse_report;
         }
 
@@ -765,5 +1033,6 @@ report_mouse_t pointing_device_task_user(report_mouse_t mouse_report) {
 
     }
 
+    flush_pending_step_scroll(&mouse_report);
     return mouse_report;
 }

@@ -3,7 +3,7 @@
   "vendorId": "0x5043",
   "productId": "0x81DB",
   "matrix": {
-    "rows": 1,
+    "rows": 2,
     "cols": 8
   },
   "customKeycodes": [
@@ -39,7 +39,7 @@
     },
     {
       "name": "Mouse Gesture",
-      "title": "Hold and flick trackball in 8 directions to trigger gestures",
+      "title": "Toggle Gesture Layer (Layer 3): roll trackball to trigger actions in the 3x3 compass on the right",
       "shortName": "Gesture"
     },
     {
@@ -54,13 +54,43 @@
     },
     {
       "name": "DPI Cycle",
-      "title": "Cycle DPI (600, 900, 1200, 1600, 2400) with LED blink count feedback",
+      "title": "Cycle DPI (800, 1600, 2000) with LED blink count feedback",
       "shortName": "DPI"
     },
     {
       "name": "Toggle Mouse Accel",
       "title": "Toggle Maccel pointer acceleration ON (1 blink) / OFF (2 blinks)",
       "shortName": "Accel"
+    },
+    {
+      "name": "Step Scroll Up",
+      "title": "Discrete 1-notch mechanical mouse wheel up (+120 Win/Linux, +1 macOS)",
+      "shortName": "StepScrU"
+    },
+    {
+      "name": "Step Scroll Down",
+      "title": "Discrete 1-notch mechanical mouse wheel down (-120 Win/Linux, -1 macOS)",
+      "shortName": "StepScrD"
+    },
+    {
+      "name": "Step Scroll Left",
+      "title": "Discrete 1-notch mechanical mouse wheel left (-120 Win/Linux, -1 macOS)",
+      "shortName": "StepScrL"
+    },
+    {
+      "name": "Step Scroll Right",
+      "title": "Discrete 1-notch mechanical mouse wheel right (+120 Win/Linux, +1 macOS)",
+      "shortName": "StepScrR"
+    },
+    {
+      "name": "Prev Desktop",
+      "title": "Switch to previous virtual desktop (OS-aware: Ctrl+Win+Left / Ctrl+Alt+Left / Ctrl+Left)",
+      "shortName": "Desk ←"
+    },
+    {
+      "name": "Next Desktop",
+      "title": "Switch to next virtual desktop (OS-aware: Ctrl+Win+Right / Ctrl+Alt+Right / Ctrl+Right)",
+      "shortName": "Desk →"
     }
   ],
   "menus": [
@@ -129,7 +159,25 @@
       ],
       [
         {
-          "y": 1.25,
+          "c": "#aaaaaa",
+          "x": 6
+        },
+        "1,5",
+        {
+          "c": "#777777",
+          "x": 0.25
+        },
+        "1,6",
+        {
+          "c": "#aaaaaa",
+          "x": 0.25
+        },
+        "1,7"
+      ],
+      [
+        {
+          "c": "#cccccc",
+          "y": 0.25,
           "w": 1.75,
           "h": 2
         },
@@ -139,12 +187,39 @@
           "w": 1.75,
           "h": 2
         },
-        "0,5"
+        "0,5",
+        {
+          "c": "#777777",
+          "x": 1.25
+        },
+        "1,4",
+        {
+          "x": 1.5
+        },
+        "1,0"
       ],
       [
         {
+          "c": "#aaaaaa",
+          "y": 0.25,
+          "x": 6
+        },
+        "1,3",
+        {
+          "c": "#777777",
+          "x": 0.25
+        },
+        "1,2",
+        {
+          "c": "#aaaaaa",
+          "x": 0.25
+        },
+        "1,1"
+      ],
+      [
+        {
+          "c": "#cccccc",
           "x": 0.5,
-          "y": 1.25,
           "w": 1.5,
           "h": 1.5
         },

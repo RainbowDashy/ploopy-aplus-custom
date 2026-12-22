@@ -40,8 +40,9 @@ jobs:
       - name: Install QMK Python requirements
         run: pip install -r qmk_firmware/requirements.txt
 
-      - name: Copy custom keymap overlay
+      - name: Copy custom keymap overlay & patch virtual compass row
         run: |
+          python3 firmware/patch-qmk-matrix.py qmk_firmware
           rm -rf qmk_firmware/keyboards/ploopyco/aplus/keymaps/custom
           cp -r firmware/keymaps/custom qmk_firmware/keyboards/ploopyco/aplus/keymaps/custom
 
