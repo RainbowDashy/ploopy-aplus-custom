@@ -1,0 +1,56 @@
+# Ploopy A+ Trackball Custom Firmware & VIA Configurator
+
+为 **Ploopy A+ Trackball** 定制的 QMK 固件仓库与免上传 JSON 的专属 VIA 网页配置器：
+
+* **专属免 JSON VIA 配置页（GitHub Pages）**：https://rainbowdashy.github.io/ploopy-aplus-custom/
+* **自动编译的最新固件（`.uf2`）**：在仓库右侧 [Releases → Latest](https://github.com/RainbowDashy/ploopy-aplus-custom/releases/tag/latest) 直接下载
+
+---
+
+## 主要特性
+
+1. **内置 Maccel 硬件鼠标加速 + VIA 实时滑动条**
+   * 基于 `drashna/pointing_device_accel` 模块，并开启 `POINTING_DEVICE_ACCEL_VIA_ENABLE = yes`。
+   * 连接后在 VIA 左侧菜单的 **Mouse acceleration** 中可直接开启/关闭并实时调节 4 个曲线参数（带数值输入框）。
+   * 拖拽滚动（Drag Scroll）激活时自动暂停加速，保证滚屏线性顺手。
+   * 新增自定义键码 **`Toggle Mouse Accel`（`Accel`）**，可随时一键开关加速（LED 闪 1 下 = 开，闪 2 下 = 关）。
+2. **告别 `CUSTOM(64)`–`CUSTOM(71)` 乱码**
+   * 将自定义功能键迁移至 `QK_KB_2..QK_KB_10`，在 VIA 里直接显示清晰名称（`Gesture`、`DragScl`、`DPI`、`LED Bri`、`Mirror`、`Accel` 等）。
+   * 首次从原厂固件刷入时自动迁移旧 EEPROM 键码，无需手动清闪存；同时兼容旧键码。
+3. **专属 GitHub Pages 配置页**
+   * 自动将 [`via/aplus.json`](via/aplus.json) 内置进开源 VIA 前端，打开即识别，**无需开启 Design 标签页或手动上传 JSON**。
+
+---
+
+## Maccel 滑动条数值对照表
+
+VIA 滑动条的原始范围是 `0`–`60000`，线性映射到实际曲线参数（可在 [Desmos 交互曲线](https://www.desmos.com/calculator/k9vr0y2gev) 预览形状）：
+
+| 参数 | 实际范围 | 默认值 | 对应 VIA 滑块值 | 说明 |
+| :--- | :---: | :---: | :---: | :--- |
+| **Takeoff** | `0.0` – `5.0` | `2.0` | `24000` | 起跳平滑度（越大起步越陡） |
+| **Growth Rate** | `0.01` – `5.0` | `0.25` | `~2886` | 加速爬升斜率（越大越快达到满速） |
+| **Offset** | `0.0` – `15.0` | `2.2` | `8800` | 延迟加速偏移（低速精准微调区宽度） |
+| **Limit** | `0.0` – `1.0` | `0.2` | `12000` | 低速下限倍率（如 `0.2` 表示慢动时等效 `0.2 × DPI`） |
+
+> 提示：使用固件级硬件加速时，建议在 Windows **设置 → 鼠标** 中关闭「提高指针精确度」，避免双重加速。
+
+---
+
+## 刷入固件方法（免拆壳）
+
+1. 在 [Releases](https://github.com/RainbowDashy/ploopy-aplus-custom/releases/tag/latest) 下载最新的 `.uf2` 文件。
+2. 拔掉 Ploopy A+ 的 USB 线。
+3. **按住中左大键（右手模式鼠标左键）不放**，同时插回 USB 线。
+4. 电脑会弹出一个 U 盘盘符（`RPI-RP2`），将 `.uf2` 文件直接拖入其中，几秒后设备自动重启生效。
+5. 用 Chrome / Edge / Vivaldi 打开 https://rainbowdashy.github.io/ploopy-aplus-custom/ ，点击 **授权设备 +** 选择 **Ploopy A+ Trackball** 即可开始配置。
+
+---
+
+## 项目结构
+
+* `firmware/keymaps/custom/` — 定制 QMK keymap（`config.h`、`keymap.c`、`keymap.json`、`rules.mk`）
+* `via/aplus.json` — 完整 VIA v3 键盘定义（含自定义键名与 Maccel 滑动条菜单）
+* `web/patch-via-app.mjs` — 构建时自动将 `via/aplus.json` 注入 `the-via/app` 并适配 GitHub Pages 子路径
+* `.github/workflows/build-firmware.yml` — 自动编译 `.uf2` 并发布到 Releases
+* `.github/workflows/deploy-via-pages.yml` — 自动构建并部署专属 VIA 配置页到 GitHub Pages

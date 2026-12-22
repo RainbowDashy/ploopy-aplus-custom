@@ -1,0 +1,161 @@
+{
+  "name": "Ploopy A+ Trackball",
+  "vendorId": "0x5043",
+  "productId": "0x81DB",
+  "matrix": {
+    "rows": 1,
+    "cols": 8
+  },
+  "customKeycodes": [
+    {
+      "name": "DPI Config (Raw)",
+      "title": "Cycle DPI without LED blink feedback",
+      "shortName": "DPI0"
+    },
+    {
+      "name": "Drag Scroll (Raw)",
+      "title": "Built-in QMK Drag Scroll",
+      "shortName": "Drag0"
+    },
+    {
+      "name": "Mirror Base Layer",
+      "title": "Flip keymap between right-handed (Layer 0) and left-handed (Layer 1)",
+      "shortName": "Mirror"
+    },
+    {
+      "name": "Vert Scroll Mode",
+      "title": "Toggle vertical scroll wheel between scroll events and Up/Down arrows",
+      "shortName": "VertScr"
+    },
+    {
+      "name": "Horiz Scroll Mode",
+      "title": "Toggle horizontal scroll wheel between scroll events and Left/Right arrows",
+      "shortName": "HorzScr"
+    },
+    {
+      "name": "Drag Scroll Mode",
+      "title": "Toggle Drag Scroll activation between Hold and Toggle",
+      "shortName": "DragMod"
+    },
+    {
+      "name": "Mouse Gesture",
+      "title": "Hold and flick trackball in 8 directions to trigger gestures",
+      "shortName": "Gesture"
+    },
+    {
+      "name": "Drag Scroll",
+      "title": "Turn trackball into scrolling surface (Hold or Toggle per Control Layer)",
+      "shortName": "DragScl"
+    },
+    {
+      "name": "LED Brightness",
+      "title": "Cycle LED ring brightness",
+      "shortName": "LED Bri"
+    },
+    {
+      "name": "DPI Cycle",
+      "title": "Cycle DPI (600, 900, 1200, 1600, 2400) with LED blink count feedback",
+      "shortName": "DPI"
+    },
+    {
+      "name": "Toggle Mouse Accel",
+      "title": "Toggle Maccel pointer acceleration ON (1 blink) / OFF (2 blinks)",
+      "shortName": "Accel"
+    }
+  ],
+  "menus": [
+    {
+      "label": "Mouse acceleration",
+      "content": [
+        {
+          "label": "Acceleration",
+          "content": [
+            {
+              "label": "Enabled",
+              "type": "toggle",
+              "content": ["id_maccel_enabled", 24, 5]
+            },
+            {
+              "label": "Takeoff (0.0 – 5.0)",
+              "type": "range",
+              "options": [0, 60000],
+              "content": ["id_maccel_takeoff", 24, 1]
+            },
+            {
+              "label": "Growth Rate (0.01 – 5.0)",
+              "type": "range",
+              "options": [0, 60000],
+              "content": ["id_maccel_growth_rate", 24, 2]
+            },
+            {
+              "label": "Offset (0.0 – 15.0)",
+              "type": "range",
+              "options": [0, 60000],
+              "content": ["id_maccel_offset", 24, 3]
+            },
+            {
+              "label": "Limit (0.0 – 1.0)",
+              "type": "range",
+              "options": [0, 60000],
+              "content": ["id_maccel_limit", 24, 4]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "layouts": {
+    "keymap": [
+      [
+        {
+          "h": 2
+        },
+        "0,1",
+        {
+          "x": 0.25,
+          "h": 1.25
+        },
+        "0,2",
+        {
+          "x": 0.25,
+          "h": 1.25
+        },
+        "0,3",
+        {
+          "x": 0.25,
+          "h": 2
+        },
+        "0,4"
+      ],
+      [
+        {
+          "y": 1.25,
+          "w": 1.75,
+          "h": 2
+        },
+        "0,0",
+        {
+          "x": 1.25,
+          "w": 1.75,
+          "h": 2
+        },
+        "0,5"
+      ],
+      [
+        {
+          "x": 0.5,
+          "y": 1.25,
+          "w": 1.5,
+          "h": 1.5
+        },
+        "0,6",
+        {
+          "x": 0.75,
+          "w": 1.5,
+          "h": 1.5
+        },
+        "0,7"
+      ]
+    ]
+  }
+}
