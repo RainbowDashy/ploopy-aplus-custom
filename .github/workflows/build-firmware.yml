@@ -34,7 +34,8 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE/qmk_firmware"
           git -C qmk_firmware submodule update --init --recursive --depth 1 lib/
           rm -rf qmk_firmware/modules/drashna
-          git clone --depth 1 https://github.com/drashna/qmk_modules.git qmk_firmware/modules/drashna
+          git clone https://github.com/drashna/qmk_modules.git qmk_firmware/modules/drashna
+          git -C qmk_firmware/modules/drashna checkout ac529c8fe24cb66403fdf0b4a308910c705cc64c
 
       - name: Install QMK Python requirements
         run: pip install -r qmk_firmware/requirements.txt

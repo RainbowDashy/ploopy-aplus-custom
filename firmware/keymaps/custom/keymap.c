@@ -17,6 +17,7 @@
  */
 #include QMK_KEYBOARD_H
 
+#include <math.h>
 #include "rgblight.h"
 #include "printf.h"
 
@@ -89,6 +90,9 @@ enum my_keycodes {
   PKC_BLINKY_DPI_CONFIG,
   PKC_TOGGLE_ACCEL
 };
+
+/* Provided by drashna/pointing_device_accel module */
+extern void eeconfig_init_pointing_device(void);
 
 /* Disable pointer acceleration while Drag Scroll is active so scrolling stays linear. */
 bool pointing_device_accel_should_process(void) {
@@ -249,6 +253,7 @@ void eeconfig_init_user(void) {
     user_config.led_brightness = 4;                 // Brightest mode by default.
 
     eeconfig_update_user(user_config.raw);
+    eeconfig_init_pointing_device();
 }
 
 void keyboard_pre_init_user(void) {
@@ -307,6 +312,18 @@ void keyboard_post_init_user(void) {
         dynamic_keymap_reset();
     }
 #endif
+
+    /* Guard against uninitialized/NaN EEPROM bytes when upgrading from stock firmware. */
+    if (isnan(g_pointing_device_accel_config.takeoff) ||
+        isnan(g_pointing_device_accel_config.growth_rate) ||
+        isnan(g_pointing_device_accel_config.offset) ||
+        isnan(g_pointing_device_accel_config.limit) ||
+        g_pointing_device_accel_config.takeoff < 0.0f ||
+        g_pointing_device_accel_config.takeoff > 5.0f ||
+        g_pointing_device_accel_config.limit < 0.0f ||
+        g_pointing_device_accel_config.limit > 1.0f) {
+        eeconfig_init_pointing_device();
+    }
 
     /* Set the startup layer based on handed-ness. */
     if( user_config.left_handed ) {
