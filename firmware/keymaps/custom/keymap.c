@@ -125,8 +125,38 @@ static uint32_t gesture_last_move_time = 0;
 static int16_t pending_step_scroll_v = 0;
 static int16_t pending_step_scroll_h = 0;
 
+/* OS-aware Drag Scroll state (replaces upstream ploopyco.c drag scroll so macOS
+ * scales down from 1/120 hi-res divisors and avoids int8_t wraparound overflow). */
+static bool  custom_drag_scroll  = false;
+static float drag_scroll_accum_h = 0.0f;
+static float drag_scroll_accum_v = 0.0f;
+
+static bool is_hires_scroll_os(void) {
+    os_variant_t os = detected_host_os();
+    return os == OS_WINDOWS || os == OS_LINUX;
+}
+
+static mouse_hv_report_t clamp_hv(int32_t value) {
+    if (value < MOUSE_REPORT_HV_MIN) {
+        return MOUSE_REPORT_HV_MIN;
+    }
+    if (value > MOUSE_REPORT_HV_MAX) {
+        return MOUSE_REPORT_HV_MAX;
+    }
+    return (mouse_hv_report_t)value;
+}
+
+static void set_custom_drag_scroll(bool active) {
+    if (custom_drag_scroll != active) {
+        custom_drag_scroll  = active;
+        drag_scroll_accum_h = 0.0f;
+        drag_scroll_accum_v = 0.0f;
+    }
+    is_drag_scroll = false;
+}
+
 static int16_t get_step_scroll_delta(void) {
-    if (detected_host_os() == OS_WINDOWS || detected_host_os() == OS_LINUX) {
+    if (is_hires_scroll_os()) {
 #ifdef POINTING_DEVICE_HIRES_SCROLL_MULTIPLIER
         return POINTING_DEVICE_HIRES_SCROLL_MULTIPLIER;
 #else
@@ -185,7 +215,7 @@ static bool is_gesture_layer_active(uint8_t layer) {
 /* Disable pointer acceleration while Drag Scroll or Gesture Layer is active
  * so scrolling and gesture step distances stay linear and predictable. */
 bool pointing_device_accel_should_process(void) {
-    return !is_drag_scroll && !is_gesture_layer_active(get_highest_layer(layer_state));
+    return !custom_drag_scroll && !is_drag_scroll && !is_gesture_layer_active(get_highest_layer(layer_state));
 }
 
 /* Auto-switch between 4-way (90 deg sectors) and 8-way (45 deg sectors) per active layer:
@@ -312,7 +342,7 @@ layer_state_t layer_state_set_user(layer_state_t state) {
     gesture_accum_x = 0;
     gesture_accum_y = 0;
     if (is_gesture_layer_active(get_highest_layer(state))) {
-        is_drag_scroll = false;
+        set_custom_drag_scroll(false);
     }
 
     /* Set layer colours. */
@@ -560,6 +590,7 @@ bool process_record_user(uint16_t keycode, keyrecord_t* record) {
             if (record->event.pressed) {
                 user_config.drag_scroll_mode ^= 1;
                 eeconfig_update_user(user_config.raw);
+                set_custom_drag_scroll(false);
 
                 if( user_config.drag_scroll_mode ) {
                     rgblight_blink_layer(OPTION_CHANGED_LAYER_COLOUR, OPTION_CHANGE_BLINK_TIMEOUT*2);
@@ -597,13 +628,19 @@ bool process_record_user(uint16_t keycode, keyrecord_t* record) {
             }
             if( user_config.drag_scroll_mode ) {
                 if (record->event.pressed) {
-                    toggle_drag_scroll();
+                    set_custom_drag_scroll(!custom_drag_scroll);
                 }
             }
             /* Press and hold mode. */
             else {
-                is_drag_scroll = record->event.pressed;
+                set_custom_drag_scroll(record->event.pressed);
             }
+            return true;
+        case DRAG_SCROLL:
+            if (record->event.pressed && is_gesture_layer_active(get_highest_layer(layer_state))) {
+                layer_state_set(layer_state & ~((layer_state_t)0xF8));
+            }
+            set_custom_drag_scroll(is_drag_scroll);
             return true;
         case PKC_ADJUST_LED_BRIGHTNESS:
         case SAFE_RANGE + 6:
@@ -705,14 +742,40 @@ uint32_t rightwheel_timeout = 0;
 #ifndef GESTURE_IDLE_RESET_MS
 #    define GESTURE_IDLE_RESET_MS 200
 #endif
+#ifndef WHEEL_LOWRES_TICK_SIZE
+#    define WHEEL_LOWRES_TICK_SIZE 160
+#endif
+#ifndef DRAGSCROLL_LOWRES_DIVISOR_V
+#    define DRAGSCROLL_LOWRES_DIVISOR_V 48.0f
+#endif
+#ifndef DRAGSCROLL_LOWRES_DIVISOR_H
+#    define DRAGSCROLL_LOWRES_DIVISOR_H 120.0f
+#endif
+
+static int16_t consume_lowres_wheel_ticks(int16_t* accum, int16_t delta, uint32_t timeout) {
+    if (timeout >= TMAG5273_DEADZONE_PROTECTOR_TIMEOUT) {
+        *accum = 0;
+        return 0;
+    }
+    /* Clear partial progress on deliberate reversal so opposite turns respond within one tick. */
+    if ((*accum > 0 && delta < -4) || (*accum < 0 && delta > 4)) {
+        *accum = 0;
+    }
+    *accum += delta;
+    int16_t ticks = *accum / WHEEL_LOWRES_TICK_SIZE;
+    if (ticks != 0) {
+        *accum -= ticks * WHEEL_LOWRES_TICK_SIZE;
+    }
+    return ticks;
+}
 
 static void flush_pending_step_scroll(report_mouse_t* mouse_report) {
     if (pending_step_scroll_v != 0) {
-        mouse_report->v += pending_step_scroll_v;
+        mouse_report->v = clamp_hv((int32_t)mouse_report->v + pending_step_scroll_v);
         pending_step_scroll_v = 0;
     }
     if (pending_step_scroll_h != 0) {
-        mouse_report->h += pending_step_scroll_h;
+        mouse_report->h = clamp_hv((int32_t)mouse_report->h + pending_step_scroll_h);
         pending_step_scroll_h = 0;
     }
 }
@@ -773,6 +836,36 @@ report_mouse_t pointing_device_task_user(report_mouse_t mouse_report) {
 
         mouse_report.x = 0;
         mouse_report.y = 0;
+    } else if (custom_drag_scroll) {
+        const bool  hires = is_hires_scroll_os();
+        const float div_h = hires ? (float)PLOOPY_DRAGSCROLL_DIVISOR_H : (float)DRAGSCROLL_LOWRES_DIVISOR_H;
+        const float div_v = hires ? (float)PLOOPY_DRAGSCROLL_DIVISOR_V : (float)DRAGSCROLL_LOWRES_DIVISOR_V;
+
+        drag_scroll_accum_h += (float)mouse_report.x / div_h;
+        drag_scroll_accum_v += (float)mouse_report.y / div_v;
+
+        int32_t step_h = (int32_t)drag_scroll_accum_h;
+        int32_t step_v = (int32_t)drag_scroll_accum_v;
+
+        drag_scroll_accum_h -= (float)step_h;
+        drag_scroll_accum_v -= (float)step_v;
+
+        if (!hires) {
+            if (step_h > 127) step_h = 127;
+            if (step_h < -127) step_h = -127;
+            if (step_v > 127) step_v = 127;
+            if (step_v < -127) step_v = -127;
+        }
+
+        mouse_report.h = clamp_hv((int32_t)mouse_report.h + step_h);
+#ifdef PLOOPY_DRAGSCROLL_INVERT
+        mouse_report.v = clamp_hv((int32_t)mouse_report.v - step_v);
+#else
+        mouse_report.v = clamp_hv((int32_t)mouse_report.v + step_v);
+#endif
+
+        mouse_report.x = 0;
+        mouse_report.y = 0;
     }
 
     // throttle reads
@@ -819,6 +912,7 @@ report_mouse_t pointing_device_task_user(report_mouse_t mouse_report) {
             leftwheel_timeout < TMAG5273_DEADZONE_PROTECTOR_TIMEOUT * 2 ) {
 
             leftwheel_deadzone_center = leftwheel_current_position;
+            leftwheel_lowres_scroll_tick = 0;
             dprintf("Left wheel timeout, deadzone moved to: %d\n", leftwheel_deadzone_center);
             
             /* Set the timeout to a large number so that we only shift the window once. */
@@ -828,6 +922,7 @@ report_mouse_t pointing_device_task_user(report_mouse_t mouse_report) {
             rightwheel_timeout < TMAG5273_DEADZONE_PROTECTOR_TIMEOUT * 2 ) {
 
             rightwheel_deadzone_center = rightwheel_current_position;
+            rightwheel_lowres_scroll_tick = 0;
             dprintf("Right wheel timeout, deadzone moved to: %d\n", rightwheel_deadzone_center);
             
             /* Set the timeout to a large number so that we only shift the window once. */
@@ -930,114 +1025,79 @@ report_mouse_t pointing_device_task_user(report_mouse_t mouse_report) {
             }
         }
 
+        int32_t wheel_h = 0;
+        int32_t wheel_v = 0;
+        const bool left_knob_held  = matrix_is_on(0, 6);
+        const bool right_knob_held = matrix_is_on(0, 7);
+
+        if (left_knob_held) {
+            leftwheel_lowres_scroll_tick = 0;
+        }
+        if (right_knob_held) {
+            rightwheel_lowres_scroll_tick = 0;
+        }
+
         /* If we're on Windows or Linux, send hi-res scroll events. */
-        if ( (detected_host_os() == OS_WINDOWS || detected_host_os() == OS_LINUX) ) {
+        if (is_hires_scroll_os()) {
             
-            if ( leftwheel_deadzone_distance > (TMAG5273_WHEEL_DEADZONE - 10) ||
-                 leftwheel_deadzone_distance < (-TMAG5273_WHEEL_DEADZONE + 10)) {
+            if (!left_knob_held &&
+                (leftwheel_deadzone_distance > (TMAG5273_WHEEL_DEADZONE - 10) ||
+                 leftwheel_deadzone_distance < (-TMAG5273_WHEEL_DEADZONE + 10))) {
 
                 if( user_config.left_handed ) {
                     if( !user_config.horizontal_scroll_arrows ) {
-                        mouse_report.h = leftwheel_delta / TMAG5273_HORIZONAL_WHEEL_SPEED_DIV;
+                        wheel_h += leftwheel_delta / TMAG5273_HORIZONAL_WHEEL_SPEED_DIV;
                     }
                     
                 }
                 else {
-                    mouse_report.v = -leftwheel_delta / TMAG5273_VERTICAL_WHEEL_SPEED_DIV;
+                    if( !user_config.vertical_scroll_arrows ) {
+                        wheel_v += -leftwheel_delta / TMAG5273_VERTICAL_WHEEL_SPEED_DIV;
+                    }
                 }
             }
-            if ( rightwheel_deadzone_distance > (TMAG5273_WHEEL_DEADZONE - 10) ||
-                 rightwheel_deadzone_distance < (-TMAG5273_WHEEL_DEADZONE + 10)) {
+            if (!right_knob_held &&
+                (rightwheel_deadzone_distance > (TMAG5273_WHEEL_DEADZONE - 10) ||
+                 rightwheel_deadzone_distance < (-TMAG5273_WHEEL_DEADZONE + 10))) {
 
                 if( user_config.left_handed ) {
-                    mouse_report.v = -rightwheel_delta / TMAG5273_VERTICAL_WHEEL_SPEED_DIV;
+                    if( !user_config.vertical_scroll_arrows ) {
+                        wheel_v += -rightwheel_delta / TMAG5273_VERTICAL_WHEEL_SPEED_DIV;
+                    }
                 }
                 else {
                     if( !user_config.horizontal_scroll_arrows ) {
-                        mouse_report.h = rightwheel_delta / TMAG5273_HORIZONAL_WHEEL_SPEED_DIV;
+                        wheel_h += rightwheel_delta / TMAG5273_HORIZONAL_WHEEL_SPEED_DIV;
                     }
                 }
             }
 
         } else {
-            /* In this case, we're on another OS, so we just send regular scroll events. */
-            /* Certain operating systems, like MacOS, don't play well with the
-               high-res scrolling implementation. For more details, see:
-               https://github.com/qmk/qmk_firmware/issues/17585#issuecomment-2325248167
-               128 gives the scroll wheels "ticks". */
-
-            leftwheel_lowres_scroll_tick += leftwheel_delta;
-            rightwheel_lowres_scroll_tick += rightwheel_delta;
+            /* Non-hires OS (e.g. macOS): emit responsive discrete ticks while preserving
+             * remainders on fast spins and resetting on idle/reversal. */
+            int16_t left_ticks  = left_knob_held ? 0 : consume_lowres_wheel_ticks(&leftwheel_lowres_scroll_tick, leftwheel_delta, leftwheel_timeout);
+            int16_t right_ticks = right_knob_held ? 0 : consume_lowres_wheel_ticks(&rightwheel_lowres_scroll_tick, rightwheel_delta, rightwheel_timeout);
 
             if( user_config.left_handed ) {
-                if( leftwheel_lowres_scroll_tick > TMAG5273_LOWRES_TICK_SIZE ) {
-                    if( !user_config.horizontal_scroll_arrows ) {
-                        mouse_report.h = 1;
-                    }
-                    leftwheel_lowres_scroll_tick = 0;
+                if( !user_config.horizontal_scroll_arrows ) {
+                    wheel_h += left_ticks;
                 }
-                else if( leftwheel_lowres_scroll_tick < -TMAG5273_LOWRES_TICK_SIZE ) {
-                    if( !user_config.horizontal_scroll_arrows ) {
-                        mouse_report.h = -1;
-                    }
-                    leftwheel_lowres_scroll_tick = 0;
-                }
-
-                if( rightwheel_lowres_scroll_tick > TMAG5273_LOWRES_TICK_SIZE ) {
-                    mouse_report.v = -1;
-                    rightwheel_lowres_scroll_tick = 0;
-                }
-                else if( rightwheel_lowres_scroll_tick < -TMAG5273_LOWRES_TICK_SIZE ) {
-                    mouse_report.v = 1;
-                    rightwheel_lowres_scroll_tick = 0;
+                if( !user_config.vertical_scroll_arrows ) {
+                    wheel_v += -right_ticks;
                 }
             }
             else {
-                if( leftwheel_lowres_scroll_tick > TMAG5273_LOWRES_TICK_SIZE ) {
-                    mouse_report.v = -1;
-                    leftwheel_lowres_scroll_tick = 0;
+                if( !user_config.vertical_scroll_arrows ) {
+                    wheel_v += -left_ticks;
                 }
-                else if( leftwheel_lowres_scroll_tick < -TMAG5273_LOWRES_TICK_SIZE ) {
-                    mouse_report.v = 1;
-                    leftwheel_lowres_scroll_tick = 0;
-                }
-
-                if( rightwheel_lowres_scroll_tick > TMAG5273_LOWRES_TICK_SIZE ) {
-                    if( !user_config.horizontal_scroll_arrows ) {
-                        mouse_report.h = 1;
-                    }
-                    rightwheel_lowres_scroll_tick = 0;
-                }
-                else if( rightwheel_lowres_scroll_tick < -TMAG5273_LOWRES_TICK_SIZE ) {
-                    if( !user_config.horizontal_scroll_arrows ) {
-                        mouse_report.h = -1;
-                    }
-                    rightwheel_lowres_scroll_tick = 0;
+                if( !user_config.horizontal_scroll_arrows ) {
+                    wheel_h += right_ticks;
                 }
             }
         }
 
-        /* Set scroll data to zero if the corresponding button is 
-           currently being held down. */
-
-        /* Check left knob. */
-        if( matrix_is_on(0,6) ) {
-            if( user_config.left_handed ) {
-                mouse_report.h = 0;
-            }
-            else {
-                mouse_report.v = 0;
-            }
-        }
-        /* Check right knob. */
-        if( matrix_is_on(0,7) ) {
-            if( user_config.left_handed ) {
-                mouse_report.v = 0;
-            }
-            else {
-                mouse_report.h = 0;
-            }
-        }
+        mouse_report.h = clamp_hv((int32_t)mouse_report.h + wheel_h);
+        mouse_report.v = clamp_hv((int32_t)mouse_report.v + wheel_v);
 
     }
 
