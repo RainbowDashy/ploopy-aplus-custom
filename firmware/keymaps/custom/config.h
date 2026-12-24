@@ -33,11 +33,14 @@
 #define GESTURE_SCROLL_STEP_DPI_DIVISOR 6
 #define GESTURE_IDLE_RESET_MS 200
 
-/* Non-hires (macOS) scroll tuning. Windows and Linux continue using native 1/120 hi-res scroll.
- * - Knob low-res tick size: 160 / 5760 = 36 ticks/rev (10 deg/tick; stock is 480 = 12 ticks/rev).
- * - Drag scroll divisors: upstream aplus uses 0.3 (V) and 1.0 (H) assuming 1/120 hi-res scaling
- *   (effective 36.0 V / 120.0 H). Using 48.0 V / 120.0 H balances macOS wheel accel and Mos smoothing.
+/* Non-hires (macOS) scroll tuning at exact 1:1 Windows notch-per-motion parity.
+ * Windows and Linux continue using native 1/120 hi-res scroll.
+ * - Knobs: Windows vertical is delta/4/120 = 12 notches/rev (480 counts/notch);
+ *   horizontal is delta/2/120 = 24 notches/rev (240 counts/notch).
+ * - Drag scroll: Windows uses 0.3 (V) and 1.0 (H) divided by 120x hi-res
+ *   => exact discrete parity is 36.0 (V) and 120.0 (H).
  */
-#define WHEEL_LOWRES_TICK_SIZE 160
-#define DRAGSCROLL_LOWRES_DIVISOR_V 48.0f
+#define WHEEL_LOWRES_VERT_TICK_SIZE 480
+#define WHEEL_LOWRES_HORIZ_TICK_SIZE 240
+#define DRAGSCROLL_LOWRES_DIVISOR_V 36.0f
 #define DRAGSCROLL_LOWRES_DIVISOR_H 120.0f

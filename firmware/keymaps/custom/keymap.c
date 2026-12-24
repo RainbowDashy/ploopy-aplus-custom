@@ -742,17 +742,20 @@ uint32_t rightwheel_timeout = 0;
 #ifndef GESTURE_IDLE_RESET_MS
 #    define GESTURE_IDLE_RESET_MS 200
 #endif
-#ifndef WHEEL_LOWRES_TICK_SIZE
-#    define WHEEL_LOWRES_TICK_SIZE 160
+#ifndef WHEEL_LOWRES_VERT_TICK_SIZE
+#    define WHEEL_LOWRES_VERT_TICK_SIZE 480
+#endif
+#ifndef WHEEL_LOWRES_HORIZ_TICK_SIZE
+#    define WHEEL_LOWRES_HORIZ_TICK_SIZE 240
 #endif
 #ifndef DRAGSCROLL_LOWRES_DIVISOR_V
-#    define DRAGSCROLL_LOWRES_DIVISOR_V 48.0f
+#    define DRAGSCROLL_LOWRES_DIVISOR_V 36.0f
 #endif
 #ifndef DRAGSCROLL_LOWRES_DIVISOR_H
 #    define DRAGSCROLL_LOWRES_DIVISOR_H 120.0f
 #endif
 
-static int16_t consume_lowres_wheel_ticks(int16_t* accum, int16_t delta, uint32_t timeout) {
+static int16_t consume_lowres_wheel_ticks(int16_t* accum, int16_t delta, uint32_t timeout, int16_t tick_size) {
     if (timeout >= TMAG5273_DEADZONE_PROTECTOR_TIMEOUT) {
         *accum = 0;
         return 0;
@@ -762,9 +765,9 @@ static int16_t consume_lowres_wheel_ticks(int16_t* accum, int16_t delta, uint32_
         *accum = 0;
     }
     *accum += delta;
-    int16_t ticks = *accum / WHEEL_LOWRES_TICK_SIZE;
+    int16_t ticks = *accum / tick_size;
     if (ticks != 0) {
-        *accum -= ticks * WHEEL_LOWRES_TICK_SIZE;
+        *accum -= ticks * tick_size;
     }
     return ticks;
 }
@@ -1073,10 +1076,12 @@ report_mouse_t pointing_device_task_user(report_mouse_t mouse_report) {
             }
 
         } else {
-            /* Non-hires OS (e.g. macOS): emit responsive discrete ticks while preserving
-             * remainders on fast spins and resetting on idle/reversal. */
-            int16_t left_ticks  = left_knob_held ? 0 : consume_lowres_wheel_ticks(&leftwheel_lowres_scroll_tick, leftwheel_delta, leftwheel_timeout);
-            int16_t right_ticks = right_knob_held ? 0 : consume_lowres_wheel_ticks(&rightwheel_lowres_scroll_tick, rightwheel_delta, rightwheel_timeout);
+            /* Non-hires OS (e.g. macOS): match Windows 1:1 notch density (12/rev vertical,
+             * 24/rev horizontal) while preserving remainders on fast spins and resetting on idle/reversal. */
+            const int16_t left_tick_size  = user_config.left_handed ? WHEEL_LOWRES_HORIZ_TICK_SIZE : WHEEL_LOWRES_VERT_TICK_SIZE;
+            const int16_t right_tick_size = user_config.left_handed ? WHEEL_LOWRES_VERT_TICK_SIZE : WHEEL_LOWRES_HORIZ_TICK_SIZE;
+            int16_t left_ticks  = left_knob_held ? 0 : consume_lowres_wheel_ticks(&leftwheel_lowres_scroll_tick, leftwheel_delta, leftwheel_timeout, left_tick_size);
+            int16_t right_ticks = right_knob_held ? 0 : consume_lowres_wheel_ticks(&rightwheel_lowres_scroll_tick, rightwheel_delta, rightwheel_timeout, right_tick_size);
 
             if( user_config.left_handed ) {
                 if( !user_config.horizontal_scroll_arrows ) {
