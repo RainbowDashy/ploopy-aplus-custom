@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Patch upstream ploopyco/aplus QMK definitions to add a virtual Row 1 (8 NO_PIN keys)
-and LAYOUT_compass so VIA displays a 3x3 gesture direction compass beside the 8 buttons.
+"""Patch upstream ploopyco/aplus QMK definitions to add virtual Row 1 (3x3 gesture compass),
+virtual Row 2 (left/right rotary wheel turn slots), and LAYOUT_compass for VIA.
 """
 
 import json
@@ -29,16 +29,20 @@ def main() -> None:
     kb_json_path = aplus_dir / "rev2_001" / "keyboard.json"
     info_json_path = aplus_dir / "info.json"
 
-    # 1. Add virtual Row 1 (8 x null => NO_PIN) to rev2_001/keyboard.json
+    # 1. Add virtual Row 1 (compass) & Row 2 (rotary wheels) (8 x null => NO_PIN each)
     kb_data = load_lenient_json(kb_json_path)
     direct = kb_data["matrix_pins"]["direct"]
-    if len(direct) == 1:
+    while len(direct) < 3:
         direct.append([None] * len(direct[0]))
-    if len(direct) != 2 or len(direct[0]) != 8 or len(direct[1]) != 8 or not all(p is None for p in direct[1]):
+    if (
+        len(direct) != 3
+        or any(len(row) != 8 for row in direct)
+        or not all(p is None for row in direct[1:] for p in row)
+    ):
         raise RuntimeError(f"Unexpected patched direct matrix shape in {kb_json_path}: {direct!r}")
     kb_json_path.write_text(json.dumps(kb_data, indent=4) + "\n", encoding="utf-8")
 
-    # 2. Add LAYOUT_compass (Row 0 physical buttons + Row 1 virtual 3x3 compass) to info.json
+    # 2. Add LAYOUT_compass (Row 0 physical buttons + Row 1 compass + Row 2 wheel turns) to info.json
     info_data = load_lenient_json(info_json_path)
     info_data["layouts"]["LAYOUT_compass"] = {
         "layout": [
@@ -58,9 +62,13 @@ def main() -> None:
             {"matrix": [1, 3], "label": "Gesture SW", "x": 6, "y": 3.5},
             {"matrix": [1, 2], "label": "Gesture S", "x": 7.25, "y": 3.5},
             {"matrix": [1, 1], "label": "Gesture SE", "x": 8.5, "y": 3.5},
+            {"matrix": [2, 0], "label": "Left Wheel CCW", "x": 0.2, "y": 6.25},
+            {"matrix": [2, 1], "label": "Left Wheel CW", "x": 1.25, "y": 6.25},
+            {"matrix": [2, 2], "label": "Right Wheel CCW", "x": 2.5, "y": 6.25},
+            {"matrix": [2, 3], "label": "Right Wheel CW", "x": 3.55, "y": 6.25},
         ]
     }
-    assert len(info_data["layouts"]["LAYOUT_compass"]["layout"]) == 16
+    assert len(info_data["layouts"]["LAYOUT_compass"]["layout"]) == 20
     info_json_path.write_text(json.dumps(info_data, indent=4) + "\n", encoding="utf-8")
     print(f"Patched {kb_json_path} (rows={len(direct)}, cols={len(direct[0])}) and {info_json_path}")
 

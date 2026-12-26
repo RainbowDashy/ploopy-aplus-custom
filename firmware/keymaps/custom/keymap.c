@@ -28,6 +28,9 @@
 #ifdef DYNAMIC_KEYMAP_ENABLE
 #    include "dynamic_keymap.h"
 #endif
+#ifdef VIA_ENABLE
+#    include "via.h"
+#endif
 
 /* State variables for wheels. */
 uint16_t leftwheel_deadzone_center = 0;
@@ -68,7 +71,7 @@ enum {
 
  /* EEPROM memory for the various persistent states that the A+ can have. 
     See eeconfig_init_user() for default values and meanings. */
-#define USER_CONFIG_VERSION 1
+#define USER_CONFIG_VERSION 2
 
 typedef union {
   uint32_t raw;
@@ -77,15 +80,18 @@ typedef union {
     bool    horizontal_scroll_arrows :1;
     bool    vertical_scroll_arrows :1;
     bool    drag_scroll_mode :1;
-    uint8_t _reserved :4;
+    bool    wheel_key_blink :1;
+    uint8_t _reserved :3;
     uint8_t led_brightness :8;
     uint8_t config_version :8;
+    uint8_t wheel_key_step_deg :8;
   };
 } user_config_t;
+_Static_assert(sizeof(user_config_t) == sizeof(uint32_t), "user_config_t must fit in 32-bit eeconfig_user");
 
 user_config_t user_config;
 
-/* Add custom keycodes in QK_KB range (CUSTOM(2)..CUSTOM(16)) so VIA displays
+/* Add custom keycodes in QK_KB range (CUSTOM(2)..CUSTOM(24)) so VIA displays
  * clean human-readable names instead of CUSTOM(64)..CUSTOM(71). */
 enum my_keycodes {
   PKC_TGL_MIRROR = QK_KB_2,
@@ -102,24 +108,40 @@ enum my_keycodes {
   PKC_STEP_SCROLL_LEFT,
   PKC_STEP_SCROLL_RIGHT,
   PKC_DESKTOP_PREV,
-  PKC_DESKTOP_NEXT
+  PKC_DESKTOP_NEXT,
+  PKC_TAB_PREV,
+  PKC_TAB_NEXT,
+  PKC_CLOSE_TAB,
+  PKC_UNDO,
+  PKC_REDO,
+  PKC_ZOOM_OUT,
+  PKC_ZOOM_IN,
+  PKC_ZOOM_RESET
 };
 
 /* Provided by drashna/pointing_device_accel module */
 extern void eeconfig_init_pointing_device(void);
+#ifdef POINTING_DEVICE_ACCEL_VIA_ENABLE
+extern void via_custom_value_command_accel(uint8_t *data, uint8_t length);
+#endif
 
 /* Layer names. */
 enum {
     LAYER_NAV_RIGHT_HANDED = 0,
     LAYER_NAV_LEFT_HANDED,
     LAYER_CONTROL,
-    LAYER_GESTURE
+    LAYER_GESTURE,
+    LAYER_DRAG_SCROLL
 };
 
 /* State variables for continuous fixed-distance gestures on Gesture Layers. */
 static int32_t  gesture_accum_x        = 0;
 static int32_t  gesture_accum_y        = 0;
 static uint32_t gesture_last_move_time = 0;
+
+/* Accumulators for custom rotary wheel key bindings (virtual Row 2). */
+static int16_t leftwheel_custom_key_tick  = 0;
+static int16_t rightwheel_custom_key_tick = 0;
 
 /* Pending discrete 1-notch mechanical scroll ticks flushed into mouse_report. */
 static int16_t pending_step_scroll_v = 0;
@@ -134,6 +156,11 @@ static float drag_scroll_accum_v = 0.0f;
 static bool is_hires_scroll_os(void) {
     os_variant_t os = detected_host_os();
     return os == OS_WINDOWS || os == OS_LINUX;
+}
+
+static bool is_macos_host(void) {
+    os_variant_t os = detected_host_os();
+    return os == OS_MACOS || os == OS_IOS;
 }
 
 static mouse_hv_report_t clamp_hv(int32_t value) {
@@ -182,6 +209,12 @@ static bool is_step_scroll_keycode(uint16_t kc) {
            kc == PKC_STEP_SCROLL_LEFT || kc == PKC_STEP_SCROLL_RIGHT;
 }
 
+static bool keycode_has_own_led_feedback(uint16_t kc) {
+    return kc == PKC_TOGGLE_ACCEL || kc == PKC_BLINKY_DPI_CONFIG ||
+           kc == PKC_TGL_MIRROR || kc == PKC_TGL_VERT_SCRL ||
+           kc == PKC_TGL_HORIZ_SCRL || kc == PKC_TGL_DRAG_SCRL;
+}
+
 /* Virtual Row 1 stores the 3x3 gesture compass for each layer (col == direction 0..7):
  *   0: E (->), 1: SE, 2: S (v), 3: SW, 4: W (<-), 5: NW, 6: N (^), 7: NE */
 static uint16_t gesture_get_keycode(uint8_t layer, uint8_t direction) {
@@ -195,13 +228,14 @@ static uint16_t gesture_get_keycode(uint8_t layer, uint8_t direction) {
 #endif
 }
 
-/* Layer 3 (LAYER_GESTURE) is always a gesture layer; Layers 4..7 also act as independent
- * gesture layers whenever at least one direction is assigned in their 3x3 compass. */
+/* Layer 3 (LAYER_GESTURE) is always a gesture layer; Layer 4 (LAYER_DRAG_SCROLL)
+ * is dedicated to Drag Scroll; Layers 5..7 act as independent gesture layers
+ * whenever at least one direction is assigned in their 3x3 compass. */
 static bool is_gesture_layer_active(uint8_t layer) {
     if (layer == LAYER_GESTURE) {
         return true;
     }
-    if (layer > LAYER_GESTURE) {
+    if (layer > LAYER_DRAG_SCROLL) {
         for (uint8_t dir = 0; dir < 8; dir++) {
             uint16_t kc = gesture_get_keycode(layer, dir);
             if (kc != KC_NO && kc != KC_TRNS) {
@@ -211,6 +245,145 @@ static bool is_gesture_layer_active(uint8_t layer) {
     }
     return false;
 }
+
+/* Synchronize LAYER_DRAG_SCROLL (Layer 4) and Drag Scroll state together.
+ * Also supports activating Layer 4 directly via VIA MO(4) / TG(4) / LT(4, ...). */
+static void set_drag_scroll_active(bool active) {
+    if (active) {
+        if (is_gesture_layer_active(get_highest_layer(layer_state))) {
+            /* Exit active gesture layer and enter Drag Scroll layer atomically. */
+            layer_state_set((layer_state & ~((layer_state_t)0xF8)) | ((layer_state_t)1 << LAYER_DRAG_SCROLL));
+        } else {
+            layer_on(LAYER_DRAG_SCROLL);
+        }
+    } else {
+        layer_off(LAYER_DRAG_SCROLL);
+    }
+    set_custom_drag_scroll(active);
+}
+
+/* Virtual Row 2 stores per-layer rotary wheel turn actions (col 0..3):
+ *   0: Left Wheel CCW, 1: Left Wheel CW,
+ *   2: Right Wheel CCW, 3: Right Wheel CW.
+ * KC_TRNS inherits through active QMK layers; KC_NO falls back to native scrolling. */
+static uint16_t wheel_resolve_keycode(uint8_t col) {
+    if (col >= 4) {
+        return KC_NO;
+    }
+#ifdef DYNAMIC_KEYMAP_ENABLE
+    uint8_t layer = layer_switch_get_layer((keypos_t){.row = 2, .col = col});
+    return dynamic_keymap_get_keycode(layer, 2, col);
+#else
+    return KC_NO;
+#endif
+}
+
+static int16_t get_wheel_custom_key_tick_size(void) {
+    uint8_t deg = user_config.wheel_key_step_deg;
+    if (deg < WHEEL_CUSTOM_KEY_STEP_DEG_MIN || deg > WHEEL_CUSTOM_KEY_STEP_DEG_MAX) {
+        deg = WHEEL_CUSTOM_KEY_STEP_DEG_DEFAULT;
+    }
+    /* TMAG5273_MAX_SENSOR_VALUE (5760) / 360 == 16 counts per degree. */
+    return (int16_t)deg * (TMAG5273_MAX_SENSOR_VALUE / 360);
+}
+
+static void wheel_trigger_keycode(uint8_t col, uint16_t kc) {
+    if (kc == KC_NO || kc == KC_TRNS) {
+        return;
+    }
+
+    if (IS_MOUSEKEY_BUTTON(kc)) {
+        report_mouse_t clean = pointing_device_get_report();
+        clean.x              = 0;
+        clean.y              = 0;
+        pointing_device_set_report(clean);
+    }
+
+    action_exec(MAKE_KEYEVENT(2, col, true));
+    if (kc == KC_CAPS_LOCK) {
+        wait_ms(TAP_HOLD_CAPS_DELAY);
+    }
+    action_exec(MAKE_KEYEVENT(2, col, false));
+
+    if (user_config.wheel_key_blink && !keycode_has_own_led_feedback(kc)) {
+        rgblight_blink_layer(OPTION_CHANGED_LAYER_COLOUR, OPTION_CHANGE_BLINK_TIMEOUT / 2);
+    }
+}
+
+#ifdef VIA_ENABLE
+enum via_aplus_custom_channel {
+    id_aplus_custom_channel = 25,
+};
+
+enum via_aplus_custom_ids {
+    id_aplus_wheel_step_deg = 1,
+    id_aplus_wheel_blink    = 2,
+};
+
+/* Override weak via_custom_value_command_kb() from pointing_device_accel_via.c so
+ * VIA channel 25 controls custom scroll-wheel sensitivity while channel 24 keeps Maccel. */
+void via_custom_value_command_kb(uint8_t *data, uint8_t length) {
+    uint8_t *command_id     = &(data[0]);
+    uint8_t *channel_id     = &(data[1]);
+    uint8_t *value_and_data = &(data[2]);
+
+    if (*channel_id == id_aplus_custom_channel) {
+        uint8_t *value_id   = &(value_and_data[0]);
+        uint8_t *value_data = &(value_and_data[1]);
+
+        switch (*command_id) {
+            case id_custom_set_value:
+                switch (*value_id) {
+                    case id_aplus_wheel_step_deg: {
+                        uint8_t deg = value_data[0];
+                        if (deg < WHEEL_CUSTOM_KEY_STEP_DEG_MIN) {
+                            deg = WHEEL_CUSTOM_KEY_STEP_DEG_MIN;
+                        } else if (deg > WHEEL_CUSTOM_KEY_STEP_DEG_MAX) {
+                            deg = WHEEL_CUSTOM_KEY_STEP_DEG_MAX;
+                        }
+                        user_config.wheel_key_step_deg = deg;
+                        leftwheel_custom_key_tick      = 0;
+                        rightwheel_custom_key_tick     = 0;
+                        break;
+                    }
+                    case id_aplus_wheel_blink:
+                        user_config.wheel_key_blink = (value_data[0] != 0);
+                        break;
+                    default:
+                        *command_id = id_unhandled;
+                        break;
+                }
+                break;
+            case id_custom_get_value:
+                switch (*value_id) {
+                    case id_aplus_wheel_step_deg:
+                        value_data[0] = user_config.wheel_key_step_deg;
+                        break;
+                    case id_aplus_wheel_blink:
+                        value_data[0] = user_config.wheel_key_blink ? 1 : 0;
+                        break;
+                    default:
+                        *command_id = id_unhandled;
+                        break;
+                }
+                break;
+            case id_custom_save:
+                eeconfig_update_user(user_config.raw);
+                break;
+            default:
+                *command_id = id_unhandled;
+                break;
+        }
+        return;
+    }
+
+#    ifdef POINTING_DEVICE_ACCEL_VIA_ENABLE
+    via_custom_value_command_accel(data, length);
+#    else
+    *command_id = id_unhandled;
+#    endif
+}
+#endif
 
 /* Disable pointer acceleration while Drag Scroll or Gesture Layer is active
  * so scrolling and gesture step distances stay linear and predictable. */
@@ -261,9 +434,7 @@ void pointing_device_gestures_trigger(uint8_t direction) {
     action_exec(MAKE_KEYEVENT(1, direction, false));
 
     /* Skip generic blink if the triggered keycode already drives its own LED feedback. */
-    if (kc != PKC_TOGGLE_ACCEL && kc != PKC_BLINKY_DPI_CONFIG &&
-        kc != PKC_TGL_MIRROR && kc != PKC_TGL_VERT_SCRL &&
-        kc != PKC_TGL_HORIZ_SCRL && kc != PKC_TGL_DRAG_SCRL) {
+    if (!keycode_has_own_led_feedback(kc)) {
         uint16_t blink_ms = is_step_scroll_keycode(kc) ? (OPTION_CHANGE_BLINK_TIMEOUT / 2) : (OPTION_CHANGE_BLINK_TIMEOUT * 2);
         rgblight_blink_layer(OPTION_CHANGED_LAYER_COLOUR, blink_ms);
     }
@@ -276,10 +447,15 @@ void pointing_device_gestures_trigger(uint8_t direction) {
 const uint16_t PROGMEM pointing_device_gestures[NUM_GESTURE_DIRECTIONS] =
     GESTURES_CARDINAL_AND_ORDINAL_DIRECTIONS( KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO );
 
-/* Keymap: Row 0 = 8 physical buttons, Row 1 = virtual 3x3 gesture compass in VIA:
- *   [NW] [N] [NE]
- *   [W]      [E]
- *   [SW] [S] [SE] */
+/* Keymap:
+ *   Row 0 = 8 physical buttons
+ *   Row 1 = virtual 3x3 gesture compass in VIA:
+ *           [NW] [N] [NE]
+ *           [W]      [E]
+ *           [SW] [S] [SE]
+ *   Row 2 = virtual rotary wheel turns in VIA:
+ *           [Left CCW] [Left CW]   [Right CCW] [Right CW]
+ *           (KC_NO falls back to native smooth scroll; _______ inherits active base layer) */
 const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
     // Base layer with all of the mouse-related stuff for everyday use.
     [LAYER_NAV_RIGHT_HANDED] = LAYOUT_compass(
@@ -288,7 +464,8 @@ const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
         PKC_GESTURE, TG(LAYER_CONTROL),
         KC_NO, KC_NO, KC_NO,
         KC_NO,        KC_NO,
-        KC_NO, KC_NO, KC_NO
+        KC_NO, KC_NO, KC_NO,
+        KC_NO, KC_NO, KC_NO, KC_NO
     ),
     // Mirror-image of right-handed layout for lefties.
     [LAYER_NAV_LEFT_HANDED] = LAYOUT_compass(
@@ -297,7 +474,8 @@ const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
         TG(LAYER_CONTROL), PKC_GESTURE,
         KC_NO, KC_NO, KC_NO,
         KC_NO,        KC_NO,
-        KC_NO, KC_NO, KC_NO
+        KC_NO, KC_NO, KC_NO,
+        KC_NO, KC_NO, KC_NO, KC_NO
     ),
     // Layer for all of the customization options.
     [LAYER_CONTROL] = LAYOUT_compass(
@@ -306,7 +484,8 @@ const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
         TG(LAYER_CONTROL), TG(LAYER_CONTROL),
         KC_NO, KC_NO, KC_NO,
         KC_NO,        KC_NO,
-        KC_NO, KC_NO, KC_NO
+        KC_NO, KC_NO, KC_NO,
+        KC_NO, KC_NO, KC_NO, KC_NO
     ),
     // Gesture layer (Layer 3): customizable physical buttons (left) + 3x3 gesture compass (right).
     // Leave all 4 diagonal compass keys as KC_NO or _______ for automatic 4-way mode (90 deg sectors).
@@ -316,37 +495,57 @@ const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
         _______, _______,
         KC_NO,            PKC_STEP_SCROLL_UP,   KC_NO,
         PKC_DESKTOP_PREV,                       PKC_DESKTOP_NEXT,
-        KC_NO,            PKC_STEP_SCROLL_DOWN, KC_NO
+        KC_NO,            PKC_STEP_SCROLL_DOWN, KC_NO,
+        _______, _______, _______, _______
     ),
-    [4] = LAYOUT_compass(
-        _______, _______, _______, _______, _______, _______, _______, _______,
-        KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO
+    // Drag Scroll layer (Layer 4): activated automatically with DragScl (or directly via MO(4)/TG(4)/LT(4,...)).
+    // Customize any physical button or wheel turn here while Drag Scroll is active; _______ passes through base layer.
+    [LAYER_DRAG_SCROLL] = LAYOUT_compass(
+        _______, _______, _______, _______,
+        _______, _______,
+        _______, _______,
+        KC_NO, KC_NO, KC_NO,
+        KC_NO,        KC_NO,
+        KC_NO, KC_NO, KC_NO,
+        _______, _______, _______, _______
     ),
     [5] = LAYOUT_compass(
         _______, _______, _______, _______, _______, _______, _______, _______,
-        KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO
+        KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO,
+        _______, _______, _______, _______
     ),
     [6] = LAYOUT_compass(
         _______, _______, _______, _______, _______, _______, _______, _______,
-        KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO
+        KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO,
+        _______, _______, _______, _______
     ),
     [7] = LAYOUT_compass(
         _______, _______, _______, _______, _______, _______, _______, _______,
-        KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO
+        KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO,
+        _______, _______, _______, _______
     )
 };
 
 /* Called whenever layers are modified. */
 layer_state_t layer_state_set_user(layer_state_t state) {
-    /* Reset continuous gesture accumulator on layer changes; cancel Drag Scroll in gesture mode. */
-    gesture_accum_x = 0;
-    gesture_accum_y = 0;
-    if (is_gesture_layer_active(get_highest_layer(state))) {
-        set_custom_drag_scroll(false);
+    /* Reset continuous gesture & custom wheel accumulators on layer changes. */
+    gesture_accum_x            = 0;
+    gesture_accum_y            = 0;
+    leftwheel_custom_key_tick  = 0;
+    rightwheel_custom_key_tick = 0;
+
+    uint8_t top_layer     = get_highest_layer(state);
+    bool    drag_layer_on = layer_state_cmp(state, LAYER_DRAG_SCROLL) && !is_gesture_layer_active(top_layer);
+    set_custom_drag_scroll(drag_layer_on);
+
+    /* Keep the underlying base layer's LED color while Layer 4 (Drag Scroll) is active. */
+    uint8_t led_layer = top_layer;
+    if (led_layer == LAYER_DRAG_SCROLL) {
+        led_layer = get_highest_layer(state & ~((layer_state_t)1 << LAYER_DRAG_SCROLL));
     }
 
     /* Set layer colours. */
-    switch (get_highest_layer(state)) {
+    switch (led_layer) {
         case LAYER_NAV_RIGHT_HANDED:
             rgblight_set_layer_state(RIGHTY_NAV_LAYER_COLOUR, true);
 
@@ -395,7 +594,7 @@ layer_state_t layer_state_set_user(layer_state_t state) {
             rgblight_set_layer_state(CONTROL_LAYER_COLOUR, false);
             rgblight_set_layer_state(GESTURE_LAYER_COLOUR, false);
 
-            dprintf("change layer: custom layer %d\n", get_highest_layer(state));
+            dprintf("change layer: custom layer %d\n", led_layer);
             break;
     }
     return state;
@@ -410,8 +609,10 @@ void eeconfig_init_user(void) {
     user_config.horizontal_scroll_arrows = false;   // False = Scroll events, True = left/right arrows.
     user_config.vertical_scroll_arrows = false;     // False = Scroll events, True = up/down arrows.
     user_config.drag_scroll_mode = false;           // Hold to activate.
+    user_config.wheel_key_blink = true;             // Subtle LED blink on custom wheel key triggers.
     user_config.led_brightness = 4;                 // Brightest mode by default.
     user_config.config_version = USER_CONFIG_VERSION;
+    user_config.wheel_key_step_deg = WHEEL_CUSTOM_KEY_STEP_DEG_DEFAULT;
 
     eeconfig_update_user(user_config.raw);
     eeconfig_init_pointing_device();
@@ -479,13 +680,19 @@ void keyboard_post_init_user(void) {
     /* Load up configuration details from the EEPROM. */
     user_config.raw = eeconfig_read_user();
 
-    /* One-time auto-migration from stock or 1x8 firmware to 2x8 virtual-compass layout:
-     * sets default DPI to 2000 and rebuilds VIA dynamic keymap & macro storage
-     * for the expanded 2x8 matrix (Maccel settings are preserved). */
+    /* One-time auto-migration to v2 (3x8 matrix with Layer 4 Drag Scroll & Row 2 custom wheels):
+     * preserves Maccel settings and v1 preferences while rebuilding VIA dynamic keymap storage
+     * for the expanded 3x8 matrix. */
     if (user_config.config_version != USER_CONFIG_VERSION) {
-        keyboard_config.dpi_config = PLOOPY_DPI_DEFAULT;
-        eeconfig_update_kb(keyboard_config.raw);
-        pointing_device_set_cpi(dpi_array[keyboard_config.dpi_config]);
+        if (user_config.config_version == 0 || user_config.config_version > USER_CONFIG_VERSION) {
+            keyboard_config.dpi_config = PLOOPY_DPI_DEFAULT;
+            eeconfig_update_kb(keyboard_config.raw);
+            pointing_device_set_cpi(dpi_array[keyboard_config.dpi_config]);
+        }
+        if (user_config.config_version < 2 || user_config.config_version > USER_CONFIG_VERSION) {
+            user_config.wheel_key_blink    = true;
+            user_config.wheel_key_step_deg = WHEEL_CUSTOM_KEY_STEP_DEG_DEFAULT;
+        }
 
 #ifdef DYNAMIC_KEYMAP_ENABLE
         dynamic_keymap_reset();
@@ -493,6 +700,12 @@ void keyboard_post_init_user(void) {
 #endif
 
         user_config.config_version = USER_CONFIG_VERSION;
+        eeconfig_update_user(user_config.raw);
+    }
+
+    if (user_config.wheel_key_step_deg < WHEEL_CUSTOM_KEY_STEP_DEG_MIN ||
+        user_config.wheel_key_step_deg > WHEEL_CUSTOM_KEY_STEP_DEG_MAX) {
+        user_config.wheel_key_step_deg = WHEEL_CUSTOM_KEY_STEP_DEG_DEFAULT;
         eeconfig_update_user(user_config.raw);
     }
 
@@ -590,7 +803,7 @@ bool process_record_user(uint16_t keycode, keyrecord_t* record) {
             if (record->event.pressed) {
                 user_config.drag_scroll_mode ^= 1;
                 eeconfig_update_user(user_config.raw);
-                set_custom_drag_scroll(false);
+                set_drag_scroll_active(false);
 
                 if( user_config.drag_scroll_mode ) {
                     rgblight_blink_layer(OPTION_CHANGED_LAYER_COLOUR, OPTION_CHANGE_BLINK_TIMEOUT*2);
@@ -615,33 +828,25 @@ bool process_record_user(uint16_t keycode, keyrecord_t* record) {
             return true;
         case TG(LAYER_CONTROL):
             if (record->event.pressed && get_highest_layer(layer_state) >= LAYER_GESTURE) {
-                /* Exit Gesture / higher custom layers and activate Control Layer directly. */
+                /* Exit Gesture / Drag Scroll / higher custom layers and activate Control Layer directly. */
                 layer_state_set((layer_state & ~((layer_state_t)0xF8)) | ((layer_state_t)1 << LAYER_CONTROL));
                 return false;
             }
             return true;
         case PKC_DRAG_SCROLL:
         case SAFE_RANGE + 5:
-            if (record->event.pressed && is_gesture_layer_active(get_highest_layer(layer_state))) {
-                /* Exit active gesture layer so Drag Scroll and Gesture mode don't conflict silently. */
-                layer_state_set(layer_state & ~((layer_state_t)0xF8));
-            }
-            if( user_config.drag_scroll_mode ) {
+            if (user_config.drag_scroll_mode) {
                 if (record->event.pressed) {
-                    set_custom_drag_scroll(!custom_drag_scroll);
+                    set_drag_scroll_active(!custom_drag_scroll);
                 }
+            } else {
+                /* Press and hold mode. */
+                set_drag_scroll_active(record->event.pressed);
             }
-            /* Press and hold mode. */
-            else {
-                set_custom_drag_scroll(record->event.pressed);
-            }
-            return true;
+            return false;
         case DRAG_SCROLL:
-            if (record->event.pressed && is_gesture_layer_active(get_highest_layer(layer_state))) {
-                layer_state_set(layer_state & ~((layer_state_t)0xF8));
-            }
-            set_custom_drag_scroll(is_drag_scroll);
-            return true;
+            set_drag_scroll_active(is_drag_scroll);
+            return false;
         case PKC_ADJUST_LED_BRIGHTNESS:
         case SAFE_RANGE + 6:
             /* Increase brightness in RGBLIGHT_VAL_STEP steps. 
@@ -715,6 +920,46 @@ bool process_record_user(uint16_t keycode, keyrecord_t* record) {
                 tap_desktop_switch(true);
             }
             return true;
+        case PKC_TAB_PREV:
+            if (record->event.pressed) {
+                tap_code16(LCTL(LSFT(KC_TAB)));
+            }
+            return false;
+        case PKC_TAB_NEXT:
+            if (record->event.pressed) {
+                tap_code16(LCTL(KC_TAB));
+            }
+            return false;
+        case PKC_CLOSE_TAB:
+            if (record->event.pressed) {
+                tap_code16(is_macos_host() ? LGUI(KC_W) : LCTL(KC_W));
+            }
+            return false;
+        case PKC_UNDO:
+            if (record->event.pressed) {
+                tap_code16(is_macos_host() ? LGUI(KC_Z) : LCTL(KC_Z));
+            }
+            return false;
+        case PKC_REDO:
+            if (record->event.pressed) {
+                tap_code16(is_macos_host() ? LGUI(LSFT(KC_Z)) : LCTL(KC_Y));
+            }
+            return false;
+        case PKC_ZOOM_OUT:
+            if (record->event.pressed) {
+                tap_code16(is_macos_host() ? LGUI(KC_MINS) : LCTL(KC_MINS));
+            }
+            return false;
+        case PKC_ZOOM_IN:
+            if (record->event.pressed) {
+                tap_code16(is_macos_host() ? LGUI(KC_EQL) : LCTL(KC_EQL));
+            }
+            return false;
+        case PKC_ZOOM_RESET:
+            if (record->event.pressed) {
+                tap_code16(is_macos_host() ? LGUI(KC_0) : LCTL(KC_0));
+            }
+            return false;
         default:
             return true;
     }
@@ -772,6 +1017,52 @@ static int16_t consume_lowres_wheel_ticks(int16_t* accum, int16_t delta, uint32_
     return ticks;
 }
 
+/* Dispatch virtual Row 2 custom wheel bindings if configured on the active layer stack.
+ * Returns true when this wheel is handled in custom key mode (suppressing native scrolling). */
+static bool process_custom_wheel(
+    uint8_t ccw_col,
+    uint8_t cw_col,
+    bool knob_held,
+    int16_t delta,
+    uint32_t timeout,
+    int16_t* custom_tick,
+    report_mouse_t* mouse_report
+) {
+    const uint16_t ccw_kc = wheel_resolve_keycode(ccw_col);
+    const uint16_t cw_kc  = wheel_resolve_keycode(cw_col);
+    const bool     active = (ccw_kc != KC_NO && ccw_kc != KC_TRNS) ||
+                            (cw_kc != KC_NO && cw_kc != KC_TRNS);
+    if (!active) {
+        *custom_tick = 0;
+        return false;
+    }
+
+    const int16_t filtered_delta = (knob_held || abs(delta) <= 2) ? 0 : delta;
+    const int16_t ticks = consume_lowres_wheel_ticks(
+        custom_tick,
+        filtered_delta,
+        timeout,
+        get_wheel_custom_key_tick_size()
+    );
+    if (ticks != 0) {
+        const uint8_t       col         = (ticks < 0) ? ccw_col : cw_col;
+        const uint16_t      kc          = (ticks < 0) ? ccw_kc : cw_kc;
+        int16_t             count       = abs(ticks);
+        if (count > 2) {
+            count = 2;
+        }
+        const layer_state_t prev_layers = layer_state;
+        for (int16_t i = 0; i < count; i++) {
+            wheel_trigger_keycode(col, kc);
+            if (layer_state != prev_layers) {
+                break;
+            }
+        }
+        mouse_report->buttons = pointing_device_get_report().buttons;
+    }
+    return true;
+}
+
 static void flush_pending_step_scroll(report_mouse_t* mouse_report) {
     if (pending_step_scroll_v != 0) {
         mouse_report->v = clamp_hv((int32_t)mouse_report->v + pending_step_scroll_v);
@@ -784,7 +1075,7 @@ static void flush_pending_step_scroll(report_mouse_t* mouse_report) {
 }
 
 report_mouse_t pointing_device_task_user(report_mouse_t mouse_report) {
-    /* On Gesture Layer (Layer 3, or any Layer 4..7 with compass keys assigned), roll
+    /* On Gesture Layer (Layer 3, or any Layer 5..7 with compass keys assigned), roll
      * continuously to trigger that layer's 3x3 compass (virtual Row 1) at fixed distance steps. */
     uint8_t active_layer = get_highest_layer(layer_state);
     if (is_gesture_layer_active(active_layer)) {
@@ -916,6 +1207,7 @@ report_mouse_t pointing_device_task_user(report_mouse_t mouse_report) {
 
             leftwheel_deadzone_center = leftwheel_current_position;
             leftwheel_lowres_scroll_tick = 0;
+            leftwheel_custom_key_tick = 0;
             dprintf("Left wheel timeout, deadzone moved to: %d\n", leftwheel_deadzone_center);
             
             /* Set the timeout to a large number so that we only shift the window once. */
@@ -926,10 +1218,38 @@ report_mouse_t pointing_device_task_user(report_mouse_t mouse_report) {
 
             rightwheel_deadzone_center = rightwheel_current_position;
             rightwheel_lowres_scroll_tick = 0;
+            rightwheel_custom_key_tick = 0;
             dprintf("Right wheel timeout, deadzone moved to: %d\n", rightwheel_deadzone_center);
             
             /* Set the timeout to a large number so that we only shift the window once. */
             rightwheel_timeout = TMAG5273_DEADZONE_PROTECTOR_TIMEOUT * 4;
+        }
+
+        const bool left_knob_held  = matrix_is_on(0, 6);
+        const bool right_knob_held = matrix_is_on(0, 7);
+
+        if (left_knob_held) {
+            leftwheel_lowres_scroll_tick = 0;
+            leftwheel_custom_key_tick    = 0;
+        }
+        if (right_knob_held) {
+            rightwheel_lowres_scroll_tick = 0;
+            rightwheel_custom_key_tick    = 0;
+        }
+
+        /* Handle per-layer VIA custom wheel bindings (Row 2) first; if assigned on the
+         * active layer stack, suppress native scroll/arrow/volume for that wheel. */
+        if (process_custom_wheel(0, 1, left_knob_held, leftwheel_delta, leftwheel_timeout, &leftwheel_custom_key_tick, &mouse_report)) {
+            leftwheel_delta              = 0;
+            leftwheel_lowres_scroll_tick = 0;
+            leftwheel_arrow_scroll_tick  = 0;
+            leftwheel_volume_scroll_tick = 0;
+        }
+        if (process_custom_wheel(2, 3, right_knob_held, rightwheel_delta, rightwheel_timeout, &rightwheel_custom_key_tick, &mouse_report)) {
+            rightwheel_delta              = 0;
+            rightwheel_lowres_scroll_tick = 0;
+            rightwheel_arrow_scroll_tick  = 0;
+            rightwheel_volume_scroll_tick = 0;
         }
 
         /* If we're on the control layers, both wheels adjust the volume. */
@@ -1030,15 +1350,6 @@ report_mouse_t pointing_device_task_user(report_mouse_t mouse_report) {
 
         int32_t wheel_h = 0;
         int32_t wheel_v = 0;
-        const bool left_knob_held  = matrix_is_on(0, 6);
-        const bool right_knob_held = matrix_is_on(0, 7);
-
-        if (left_knob_held) {
-            leftwheel_lowres_scroll_tick = 0;
-        }
-        if (right_knob_held) {
-            rightwheel_lowres_scroll_tick = 0;
-        }
 
         /* If we're on Windows or Linux, send hi-res scroll events. */
         if (is_hires_scroll_os()) {

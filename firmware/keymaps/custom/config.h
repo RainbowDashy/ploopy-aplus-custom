@@ -44,3 +44,11 @@
 #define WHEEL_LOWRES_HORIZ_TICK_SIZE 240
 #define DRAGSCROLL_LOWRES_DIVISOR_V 36.0f
 #define DRAGSCROLL_LOWRES_DIVISOR_H 120.0f
+
+/* Custom rotary wheel key trigger step (virtual Row 2 slots in VIA).
+ * TMAG5273 full revolution is 5760 counts (exact 16 counts per degree).
+ * Tunable live in VIA under "Scroll wheels" -> "Trigger step angle (15° – 120°)".
+ */
+#define WHEEL_CUSTOM_KEY_STEP_DEG_MIN 15
+#define WHEEL_CUSTOM_KEY_STEP_DEG_MAX 120
+#define WHEEL_CUSTOM_KEY_STEP_DEG_DEFAULT 45

@@ -3,7 +3,7 @@
   "vendorId": "0x5043",
   "productId": "0x81DB",
   "matrix": {
-    "rows": 2,
+    "rows": 3,
     "cols": 8
   },
   "customKeycodes": [
@@ -44,7 +44,7 @@
     },
     {
       "name": "Drag Scroll",
-      "title": "Turn trackball into scrolling surface (Hold or Toggle per Control Layer)",
+      "title": "Activate Drag Scroll and Layer 4 (customize other buttons while scrolling in Layer 4)",
       "shortName": "DragScl"
     },
     {
@@ -91,6 +91,46 @@
       "name": "Next Desktop",
       "title": "Switch to next virtual desktop (OS-aware: Ctrl+Win+Right / Ctrl+Alt+Right / Ctrl+Right)",
       "shortName": "Desk →"
+    },
+    {
+      "name": "Prev Tab",
+      "title": "Switch to previous tab (Ctrl+Shift+Tab across Windows, Linux, and macOS)",
+      "shortName": "Tab ←"
+    },
+    {
+      "name": "Next Tab",
+      "title": "Switch to next tab (Ctrl+Tab across Windows, Linux, and macOS)",
+      "shortName": "Tab →"
+    },
+    {
+      "name": "Close Tab",
+      "title": "Close current tab (OS-aware: Cmd+W on macOS, Ctrl+W on Windows/Linux)",
+      "shortName": "Tab ×"
+    },
+    {
+      "name": "Undo",
+      "title": "Undo (OS-aware: Cmd+Z on macOS, Ctrl+Z on Windows/Linux)",
+      "shortName": "Undo"
+    },
+    {
+      "name": "Redo",
+      "title": "Redo (OS-aware: Cmd+Shift+Z on macOS, Ctrl+Y on Windows/Linux)",
+      "shortName": "Redo"
+    },
+    {
+      "name": "Zoom Out",
+      "title": "Zoom out (OS-aware: Cmd+- on macOS, Ctrl+- on Windows/Linux)",
+      "shortName": "Zoom -"
+    },
+    {
+      "name": "Zoom In",
+      "title": "Zoom in (OS-aware: Cmd+= on macOS, Ctrl+= on Windows/Linux)",
+      "shortName": "Zoom +"
+    },
+    {
+      "name": "Zoom Reset",
+      "title": "Reset zoom to 100% (OS-aware: Cmd+0 on macOS, Ctrl+0 on Windows/Linux)",
+      "shortName": "Zoom 0"
     }
   ],
   "menus": [
@@ -128,6 +168,27 @@
               "type": "range",
               "options": [0, 60000],
               "content": ["id_maccel_limit", 24, 4]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "Scroll wheels",
+      "content": [
+        {
+          "label": "Custom wheel keys (Row 2: ↺ / ↻)",
+          "content": [
+            {
+              "label": "Trigger step angle (15° – 120°)",
+              "type": "range",
+              "options": [15, 120],
+              "content": ["id_aplus_wheel_step_deg", 25, 1]
+            },
+            {
+              "label": "LED blink on trigger",
+              "type": "toggle",
+              "content": ["id_aplus_wheel_blink", 25, 2]
             }
           ]
         }
@@ -230,6 +291,26 @@
           "h": 1.5
         },
         "0,7"
+      ],
+      [
+        {
+          "c": "#777777",
+          "y": 0.75,
+          "x": 0.2
+        },
+        "2,0",
+        {
+          "x": 0.05
+        },
+        "2,1",
+        {
+          "x": 0.25
+        },
+        "2,2",
+        {
+          "x": 0.05
+        },
+        "2,3"
       ]
     ]
   }
