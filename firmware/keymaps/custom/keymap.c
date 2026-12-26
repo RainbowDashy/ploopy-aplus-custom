@@ -71,7 +71,7 @@ enum {
 
  /* EEPROM memory for the various persistent states that the A+ can have. 
     See eeconfig_init_user() for default values and meanings. */
-#define USER_CONFIG_VERSION 2
+#define USER_CONFIG_VERSION 3
 
 typedef union {
   uint32_t raw;
@@ -84,12 +84,22 @@ typedef union {
     uint8_t _reserved :3;
     uint8_t led_brightness :8;
     uint8_t config_version :8;
-    uint8_t wheel_key_step_deg :8;
+    uint8_t wheel_key_step_deg :8; // Legacy v2 global step angle (migrated to per-layer storage in v3).
   };
 } user_config_t;
 _Static_assert(sizeof(user_config_t) == sizeof(uint32_t), "user_config_t must fit in 32-bit eeconfig_user");
 
 user_config_t user_config;
+
+/* Per-layer custom rotary wheel step angle (degrees, 15..120), stored in VIA custom EEPROM
+ * right after pointing_device_accel_config_t (offset APLUS_VIA_CUSTOM_CONFIG_OFFSET). */
+static uint8_t wheel_layer_step_deg[DYNAMIC_KEYMAP_LAYER_COUNT];
+#ifdef VIA_ENABLE
+_Static_assert(sizeof(g_pointing_device_accel_config) <= APLUS_VIA_CUSTOM_CONFIG_OFFSET,
+               "pointing_device_accel_config_t overlaps A+ per-layer wheel config");
+_Static_assert(APLUS_VIA_CUSTOM_CONFIG_OFFSET + sizeof(wheel_layer_step_deg) <= VIA_EEPROM_CUSTOM_CONFIG_SIZE,
+               "A+ per-layer wheel config exceeds VIA_EEPROM_CUSTOM_CONFIG_SIZE");
+#endif
 
 /* Add custom keycodes in QK_KB range (CUSTOM(2)..CUSTOM(24)) so VIA displays
  * clean human-readable names instead of CUSTOM(64)..CUSTOM(71). */
@@ -265,21 +275,75 @@ static void set_drag_scroll_active(bool active) {
 /* Virtual Row 2 stores per-layer rotary wheel turn actions (col 0..3):
  *   0: Left Wheel CCW, 1: Left Wheel CW,
  *   2: Right Wheel CCW, 3: Right Wheel CW.
- * KC_TRNS inherits through active QMK layers; KC_NO falls back to native scrolling. */
-static uint16_t wheel_resolve_keycode(uint8_t col) {
+ * KC_TRNS inherits both keycode and step angle from its source layer via QMK's
+ * layer stack; KC_NO falls back to native smooth scrolling. */
+static uint16_t wheel_resolve_binding(uint8_t col, uint8_t* out_layer) {
     if (col >= 4) {
+        if (out_layer) {
+            *out_layer = 0;
+        }
         return KC_NO;
     }
 #ifdef DYNAMIC_KEYMAP_ENABLE
     uint8_t layer = layer_switch_get_layer((keypos_t){.row = 2, .col = col});
+    if (out_layer) {
+        *out_layer = layer;
+    }
     return dynamic_keymap_get_keycode(layer, 2, col);
 #else
+    if (out_layer) {
+        *out_layer = 0;
+    }
     return KC_NO;
 #endif
 }
 
-static int16_t get_wheel_custom_key_tick_size(void) {
-    uint8_t deg = user_config.wheel_key_step_deg;
+static uint8_t clamp_wheel_step_deg(uint8_t deg) {
+    if (deg < WHEEL_CUSTOM_KEY_STEP_DEG_MIN) {
+        return WHEEL_CUSTOM_KEY_STEP_DEG_MIN;
+    }
+    if (deg > WHEEL_CUSTOM_KEY_STEP_DEG_MAX) {
+        return WHEEL_CUSTOM_KEY_STEP_DEG_MAX;
+    }
+    return deg;
+}
+
+static void wheel_layer_steps_save(void) {
+#ifdef VIA_ENABLE
+    via_update_custom_config(wheel_layer_step_deg, APLUS_VIA_CUSTOM_CONFIG_OFFSET, sizeof(wheel_layer_step_deg));
+#endif
+}
+
+static void wheel_layer_steps_fill_and_save(uint8_t deg) {
+    deg = clamp_wheel_step_deg(deg);
+    for (uint8_t layer = 0; layer < DYNAMIC_KEYMAP_LAYER_COUNT; layer++) {
+        wheel_layer_step_deg[layer] = deg;
+    }
+    wheel_layer_steps_save();
+}
+
+static void wheel_layer_steps_load(void) {
+#ifdef VIA_ENABLE
+    via_read_custom_config(wheel_layer_step_deg, APLUS_VIA_CUSTOM_CONFIG_OFFSET, sizeof(wheel_layer_step_deg));
+#endif
+    bool dirty = false;
+    for (uint8_t layer = 0; layer < DYNAMIC_KEYMAP_LAYER_COUNT; layer++) {
+        if (wheel_layer_step_deg[layer] < WHEEL_CUSTOM_KEY_STEP_DEG_MIN ||
+            wheel_layer_step_deg[layer] > WHEEL_CUSTOM_KEY_STEP_DEG_MAX) {
+            wheel_layer_step_deg[layer] = WHEEL_CUSTOM_KEY_STEP_DEG_DEFAULT;
+            dirty                       = true;
+        }
+    }
+    if (dirty) {
+        wheel_layer_steps_save();
+    }
+}
+
+static int16_t get_wheel_custom_key_tick_size(uint8_t layer) {
+    uint8_t deg = WHEEL_CUSTOM_KEY_STEP_DEG_DEFAULT;
+    if (layer < DYNAMIC_KEYMAP_LAYER_COUNT) {
+        deg = wheel_layer_step_deg[layer];
+    }
     if (deg < WHEEL_CUSTOM_KEY_STEP_DEG_MIN || deg > WHEEL_CUSTOM_KEY_STEP_DEG_MAX) {
         deg = WHEEL_CUSTOM_KEY_STEP_DEG_DEFAULT;
     }
@@ -316,12 +380,12 @@ enum via_aplus_custom_channel {
 };
 
 enum via_aplus_custom_ids {
-    id_aplus_wheel_step_deg = 1,
-    id_aplus_wheel_blink    = 2,
+    id_aplus_wheel_blink           = 2,
+    id_aplus_wheel_step_layer_base = 10, // 10..17 => Layer 0..7
 };
 
 /* Override weak via_custom_value_command_kb() from pointing_device_accel_via.c so
- * VIA channel 25 controls custom scroll-wheel sensitivity while channel 24 keeps Maccel. */
+ * VIA channel 25 controls per-layer custom wheel sensitivity while channel 24 keeps Maccel. */
 void via_custom_value_command_kb(uint8_t *data, uint8_t length) {
     uint8_t *command_id     = &(data[0]);
     uint8_t *channel_id     = &(data[1]);
@@ -333,42 +397,32 @@ void via_custom_value_command_kb(uint8_t *data, uint8_t length) {
 
         switch (*command_id) {
             case id_custom_set_value:
-                switch (*value_id) {
-                    case id_aplus_wheel_step_deg: {
-                        uint8_t deg = value_data[0];
-                        if (deg < WHEEL_CUSTOM_KEY_STEP_DEG_MIN) {
-                            deg = WHEEL_CUSTOM_KEY_STEP_DEG_MIN;
-                        } else if (deg > WHEEL_CUSTOM_KEY_STEP_DEG_MAX) {
-                            deg = WHEEL_CUSTOM_KEY_STEP_DEG_MAX;
-                        }
-                        user_config.wheel_key_step_deg = deg;
-                        leftwheel_custom_key_tick      = 0;
-                        rightwheel_custom_key_tick     = 0;
-                        break;
-                    }
-                    case id_aplus_wheel_blink:
-                        user_config.wheel_key_blink = (value_data[0] != 0);
-                        break;
-                    default:
-                        *command_id = id_unhandled;
-                        break;
+                if (*value_id == id_aplus_wheel_blink) {
+                    user_config.wheel_key_blink = (value_data[0] != 0);
+                } else if (*value_id >= id_aplus_wheel_step_layer_base &&
+                           *value_id < id_aplus_wheel_step_layer_base + DYNAMIC_KEYMAP_LAYER_COUNT) {
+                    uint8_t layer                = *value_id - id_aplus_wheel_step_layer_base;
+                    wheel_layer_step_deg[layer]  = clamp_wheel_step_deg(value_data[0]);
+                    leftwheel_custom_key_tick    = 0;
+                    rightwheel_custom_key_tick   = 0;
+                } else {
+                    *command_id = id_unhandled;
                 }
                 break;
             case id_custom_get_value:
-                switch (*value_id) {
-                    case id_aplus_wheel_step_deg:
-                        value_data[0] = user_config.wheel_key_step_deg;
-                        break;
-                    case id_aplus_wheel_blink:
-                        value_data[0] = user_config.wheel_key_blink ? 1 : 0;
-                        break;
-                    default:
-                        *command_id = id_unhandled;
-                        break;
+                if (*value_id == id_aplus_wheel_blink) {
+                    value_data[0] = user_config.wheel_key_blink ? 1 : 0;
+                } else if (*value_id >= id_aplus_wheel_step_layer_base &&
+                           *value_id < id_aplus_wheel_step_layer_base + DYNAMIC_KEYMAP_LAYER_COUNT) {
+                    uint8_t layer = *value_id - id_aplus_wheel_step_layer_base;
+                    value_data[0] = wheel_layer_step_deg[layer];
+                } else {
+                    *command_id = id_unhandled;
                 }
                 break;
             case id_custom_save:
                 eeconfig_update_user(user_config.raw);
+                wheel_layer_steps_save();
                 break;
             default:
                 *command_id = id_unhandled;
@@ -616,6 +670,7 @@ void eeconfig_init_user(void) {
 
     eeconfig_update_user(user_config.raw);
     eeconfig_init_pointing_device();
+    wheel_layer_steps_fill_and_save(WHEEL_CUSTOM_KEY_STEP_DEG_DEFAULT);
 }
 
 void keyboard_pre_init_user(void) {
@@ -680,19 +735,27 @@ void keyboard_post_init_user(void) {
     /* Load up configuration details from the EEPROM. */
     user_config.raw = eeconfig_read_user();
 
-    /* One-time auto-migration to v2 (3x8 matrix with Layer 4 Drag Scroll & Row 2 custom wheels):
-     * preserves Maccel settings and v1 preferences while rebuilding VIA dynamic keymap storage
-     * for the expanded 3x8 matrix. */
+    /* One-time auto-migration to v3 (3x8 matrix + 8-byte per-layer wheel step storage):
+     * preserves Maccel settings and prior preferences while rebuilding VIA dynamic keymap
+     * storage for the shifted dynamic keymap offset and seeding per-layer step angles. */
     if (user_config.config_version != USER_CONFIG_VERSION) {
         if (user_config.config_version == 0 || user_config.config_version > USER_CONFIG_VERSION) {
             keyboard_config.dpi_config = PLOOPY_DPI_DEFAULT;
             eeconfig_update_kb(keyboard_config.raw);
             pointing_device_set_cpi(dpi_array[keyboard_config.dpi_config]);
         }
+
+        uint8_t seed_deg = WHEEL_CUSTOM_KEY_STEP_DEG_DEFAULT;
+        if (user_config.config_version == 2 &&
+            user_config.wheel_key_step_deg >= WHEEL_CUSTOM_KEY_STEP_DEG_MIN &&
+            user_config.wheel_key_step_deg <= WHEEL_CUSTOM_KEY_STEP_DEG_MAX) {
+            seed_deg = user_config.wheel_key_step_deg;
+        }
         if (user_config.config_version < 2 || user_config.config_version > USER_CONFIG_VERSION) {
             user_config.wheel_key_blink    = true;
-            user_config.wheel_key_step_deg = WHEEL_CUSTOM_KEY_STEP_DEG_DEFAULT;
+            user_config.wheel_key_step_deg = seed_deg;
         }
+        wheel_layer_steps_fill_and_save(seed_deg);
 
 #ifdef DYNAMIC_KEYMAP_ENABLE
         dynamic_keymap_reset();
@@ -701,12 +764,8 @@ void keyboard_post_init_user(void) {
 
         user_config.config_version = USER_CONFIG_VERSION;
         eeconfig_update_user(user_config.raw);
-    }
-
-    if (user_config.wheel_key_step_deg < WHEEL_CUSTOM_KEY_STEP_DEG_MIN ||
-        user_config.wheel_key_step_deg > WHEEL_CUSTOM_KEY_STEP_DEG_MAX) {
-        user_config.wheel_key_step_deg = WHEEL_CUSTOM_KEY_STEP_DEG_DEFAULT;
-        eeconfig_update_user(user_config.raw);
+    } else {
+        wheel_layer_steps_load();
     }
 
     /* Guard against uninitialized/NaN/Inf/subnormal EEPROM bytes when upgrading from stock firmware. */
@@ -1018,6 +1077,8 @@ static int16_t consume_lowres_wheel_ticks(int16_t* accum, int16_t delta, uint32_
 }
 
 /* Dispatch virtual Row 2 custom wheel bindings if configured on the active layer stack.
+ * Uses the step angle configured for the resolved source layer of the active binding
+ * (so transparent _______ slots inherit both keycode and sensitivity cleanly).
  * Returns true when this wheel is handled in custom key mode (suppressing native scrolling). */
 static bool process_custom_wheel(
     uint8_t ccw_col,
@@ -1028,21 +1089,32 @@ static bool process_custom_wheel(
     int16_t* custom_tick,
     report_mouse_t* mouse_report
 ) {
-    const uint16_t ccw_kc = wheel_resolve_keycode(ccw_col);
-    const uint16_t cw_kc  = wheel_resolve_keycode(cw_col);
-    const bool     active = (ccw_kc != KC_NO && ccw_kc != KC_TRNS) ||
-                            (cw_kc != KC_NO && cw_kc != KC_TRNS);
-    if (!active) {
+    uint8_t        ccw_layer  = 0;
+    uint8_t        cw_layer   = 0;
+    const uint16_t ccw_kc     = wheel_resolve_binding(ccw_col, &ccw_layer);
+    const uint16_t cw_kc      = wheel_resolve_binding(cw_col, &cw_layer);
+    const bool     ccw_active = (ccw_kc != KC_NO && ccw_kc != KC_TRNS);
+    const bool     cw_active  = (cw_kc != KC_NO && cw_kc != KC_TRNS);
+    if (!ccw_active && !cw_active) {
         *custom_tick = 0;
         return false;
     }
 
     const int16_t filtered_delta = (knob_held || abs(delta) <= 2) ? 0 : delta;
+    uint8_t       step_layer;
+    if (filtered_delta < 0 || (filtered_delta == 0 && *custom_tick < 0)) {
+        step_layer = ccw_active ? ccw_layer : cw_layer;
+    } else if (filtered_delta > 0 || (filtered_delta == 0 && *custom_tick > 0)) {
+        step_layer = cw_active ? cw_layer : ccw_layer;
+    } else {
+        step_layer = ccw_active ? ccw_layer : cw_layer;
+    }
+
     const int16_t ticks = consume_lowres_wheel_ticks(
         custom_tick,
         filtered_delta,
         timeout,
-        get_wheel_custom_key_tick_size()
+        get_wheel_custom_key_tick_size(step_layer)
     );
     if (ticks != 0) {
         const uint8_t       col         = (ticks < 0) ? ccw_col : cw_col;

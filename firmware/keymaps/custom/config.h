@@ -45,9 +45,17 @@
 #define DRAGSCROLL_LOWRES_DIVISOR_V 36.0f
 #define DRAGSCROLL_LOWRES_DIVISOR_H 120.0f
 
-/* Custom rotary wheel key trigger step (virtual Row 2 slots in VIA).
+/* Reserve VIA custom EEPROM config space:
+ *   offset 0..19  (20 bytes): drashna/pointing_device_accel (Maccel)
+ *   offset 20..27 (8 bytes):  per-layer custom rotary wheel step angles (Layer 0..7)
+ */
+#define VIA_EEPROM_CUSTOM_CONFIG_ERROR_OVERRIDE
+#define APLUS_VIA_CUSTOM_CONFIG_OFFSET 20
+#define VIA_EEPROM_CUSTOM_CONFIG_SIZE (APLUS_VIA_CUSTOM_CONFIG_OFFSET + DYNAMIC_KEYMAP_LAYER_COUNT)
+
+/* Custom rotary wheel key trigger step per layer (virtual Row 2 slots in VIA).
  * TMAG5273 full revolution is 5760 counts (exact 16 counts per degree).
- * Tunable live in VIA under "Scroll wheels" -> "Trigger step angle (15° – 120°)".
+ * Tunable live per layer in VIA under "Scroll wheels" -> "Per-layer trigger step angle (15° – 120°)".
  */
 #define WHEEL_CUSTOM_KEY_STEP_DEG_MIN 15
 #define WHEEL_CUSTOM_KEY_STEP_DEG_MAX 120

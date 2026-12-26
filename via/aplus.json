@@ -177,18 +177,65 @@
       "label": "Scroll wheels",
       "content": [
         {
-          "label": "Custom wheel keys (Row 2: ↺ / ↻)",
+          "label": "General",
           "content": [
-            {
-              "label": "Trigger step angle (15° – 120°)",
-              "type": "range",
-              "options": [15, 120],
-              "content": ["id_aplus_wheel_step_deg", 25, 1]
-            },
             {
               "label": "LED blink on trigger",
               "type": "toggle",
               "content": ["id_aplus_wheel_blink", 25, 2]
+            }
+          ]
+        },
+        {
+          "label": "Per-layer trigger step angle (15° – 120°)",
+          "content": [
+            {
+              "label": "Layer 0 (Right Base)",
+              "type": "range",
+              "options": [15, 120],
+              "content": ["id_aplus_wheel_step_l0", 25, 10]
+            },
+            {
+              "label": "Layer 1 (Left Base)",
+              "type": "range",
+              "options": [15, 120],
+              "content": ["id_aplus_wheel_step_l1", 25, 11]
+            },
+            {
+              "label": "Layer 2 (Control)",
+              "type": "range",
+              "options": [15, 120],
+              "content": ["id_aplus_wheel_step_l2", 25, 12]
+            },
+            {
+              "label": "Layer 3 (Gesture)",
+              "type": "range",
+              "options": [15, 120],
+              "content": ["id_aplus_wheel_step_l3", 25, 13]
+            },
+            {
+              "label": "Layer 4 (Drag Scroll)",
+              "type": "range",
+              "options": [15, 120],
+              "content": ["id_aplus_wheel_step_l4", 25, 14]
+            },
+            {
+              "label": "Layer 5 (Custom)",
+              "type": "range",
+              "options": [15, 120],
+              "content": ["id_aplus_wheel_step_l5", 25, 15]
+            },
+            {
+              "label": "Layer 6 (Custom)",
+              "type": "range",
+              "options": [15, 120],
+              "content": ["id_aplus_wheel_step_l6", 25, 16]
+            },
+            {
+              "label": "Layer 7 (Custom)",
+              "type": "range",
+              "options": [15, 120],
+              "content": ["id_aplus_wheel_step_l7", 25, 17]
             }
           ]
         }
